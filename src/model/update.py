@@ -105,8 +105,9 @@ def _build_versioned_plan(
         new_version=new_version,
         phases=(
             Phase("phase1_internal", tuple(phase1_ops)),
-            # Deletes go last so the per-switch peak is the conservative one.
-            Phase("phase2_ingress", tuple(phase2_ops + phase2_deletes), drain=True),
+            Phase("phase2_ingress", tuple(phase2_ops)),
+            # Own phase, so the rule-count peak between the two stays observable.
+            Phase("phase2_retract", tuple(phase2_deletes), drain=True),
             Phase("phase3_cleanup", tuple(phase3_ops)),
         ),
     )
@@ -137,11 +138,13 @@ def apply_cleanup_mode(plan: UpdatePlan, mode: str, idle_timeout: int = 2) -> Up
 
     delete  one DELETE per rule after the drain (baseline)
     batch   one DELETE per (switch, old VLAN) after the drain; 2PC only
-    idle    re-ADD each old rule with an idle timeout and let the switch expire it
+    idle    after the drain, re-ADD each old rule with an idle (soft) timeout and let the
+            switch expire it
 
-    Arming happens after the ingress flip on purpose: an armed rule of a silent host pair
-    would otherwise expire while the ingress still stamps the old version. Phase 2 then
-    needs no drain, because a rule still used by in-flight packets does not become idle.
+    Arming comes after the ingress flip: an armed rule of a silent host pair would otherwise
+    expire while the ingress still stamps the old version. The drain stays as well. OVS
+    keeps a rule's last-used time when it is replaced, so a rule that has been silent for
+    longer than the timeout expires as soon as it is armed, not idle_timeout later.
     """
     if mode == "delete":
         return plan
@@ -157,7 +160,6 @@ def apply_cleanup_mode(plan: UpdatePlan, mode: str, idle_timeout: int = 2) -> Up
     elif mode == "idle":
         if not 1 <= idle_timeout <= 65535:
             raise ValueError("idle_timeout must be in 1..65535 seconds")
-        head = tuple(replace(p, drain=False) for p in head)
         new_cleanup = Phase(
             "phase3_arm_timeout",
             tuple(FlowOp("ARM", op.rule, idle_timeout) for op in cleanup.ops),

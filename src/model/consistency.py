@@ -74,11 +74,12 @@ def _expand(plan: UpdatePlan, old_cfg: Config):
             else:
                 ops.append(("SET", op.rule))
                 rules.add(op.rule)
-        phases.append((ops, phase.drain or phase.await_expiry))
-        if phase.drain or phase.await_expiry:
-            phases.append(([], False))  # packets entering now may live into the next phase
         if phase.await_expiry:
-            phases.append(([("DELETE", o.rule) for o in phase.ops if o.op_type == "ARM"], False))
+            # An armed rule may expire at once (see apply_cleanup_mode).
+            ops.extend(("DELETE", o.rule) for o in phase.ops if o.op_type == "ARM")
+        phases.append((ops, phase.drain))
+        if phase.drain:
+            phases.append(([], False))  # packets entering now may live into the next phase
     return phases
 
 

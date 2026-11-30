@@ -1,0 +1,359 @@
+{
+  "scale": "dev",
+  "scenario": "hosts",
+  "seed": 1,
+  "strategy": "naive",
+  "cleanup": "delete",
+  "idle_timeout_sec": null,
+  "drain_sec": 2.0,
+  "poll_interval_sec": 0.1,
+  "c0_exact_match": true,
+  "all_exact_match": true,
+  "openflow_errors": 0,
+  "steps": [
+    {
+      "old_version": 1,
+      "new_version": 1,
+      "sim_ops_install": 0,
+      "measured_ops_install": 0,
+      "sim_ops_total": 258,
+      "measured_ops_total": 258,
+      "sim_max_overhead_pct": 0.0,
+      "measured_max_overhead_pct": 0.0,
+      "ops_exact_match": true,
+      "peak_exact_match": true,
+      "final_count_exact_match": true,
+      "messages": {
+        "ADD": 0,
+        "MODIFY": 0,
+        "DELETE": 258,
+        "ARM": 0,
+        "DELETE_BATCH": 0
+      },
+      "cleanup_messages": 0,
+      "old_rules_expired": true,
+      "openflow_errors": 0,
+      "polled_samples": 2,
+      "boundary_samples": 3,
+      "poll_timeouts": 0,
+      "t_start": 1796072044.8962953,
+      "t_end": 1796072045.022322,
+      "duration_sec": 0.126,
+      "phase_sec": {
+        "naive_overwrite": 0.1115
+      },
+      "extra_rule_seconds": 0.0
+    },
+    {
+      "old_version": 1,
+      "new_version": 1,
+      "sim_ops_install": 0,
+      "measured_ops_install": 0,
+      "sim_ops_total": 222,
+      "measured_ops_total": 222,
+      "sim_max_overhead_pct": 0.0,
+      "measured_max_overhead_pct": 0.0,
+      "ops_exact_match": true,
+      "peak_exact_match": true,
+      "final_count_exact_match": true,
+      "messages": {
+        "ADD": 0,
+        "MODIFY": 0,
+        "DELETE": 222,
+        "ARM": 0,
+        "DELETE_BATCH": 0
+      },
+      "cleanup_messages": 0,
+      "old_rules_expired": true,
+      "openflow_errors": 0,
+      "polled_samples": 1,
+      "boundary_samples": 3,
+      "poll_timeouts": 0,
+      "t_start": 1796072045.1111028,
+      "t_end": 1796072045.2154195,
+      "duration_sec": 0.1043,
+      "phase_sec": {
+        "naive_overwrite": 0.0922
+      },
+      "extra_rule_seconds": 0.0
+    }
+  ],
+  "consistency": {
+    "probe_pairs": {
+      "removed": 6,
+      "stable": 6
+    },
+    "packets_sent": 5115,
+    "packets_sent_during_updates": 275,
+    "verdicts": {
+      "consistent": 5108,
+      "truncated": 7
+    },
+    "verdicts_by_pair_kind": {
+      "removed": {
+        "consistent": 2559,
+        "truncated": 7
+      },
+      "stable": {
+        "consistent": 2549
+      }
+    },
+    "consistent_by_config": {
+      "C0": 3512,
+      "C1": 116,
+      "C2": 634,
+      "not_routed": 846
+    },
+    "not_captured": 0,
+    "consistent": false,
+    "violation_examples": [
+      {
+        "pair": [
+          "h_0_1_0",
+          "h_2_1_0"
+        ],
+        "seq": 275,
+        "verdict": "truncated",
+        "sent_at": 1796072044.9326947,
+        "observed": [
+          [
+            "e_0_1",
+            2,
+            1
+          ],
+          [
+            "a_0_1",
+            1,
+            1
+          ],
+          [
+            "c_1_0",
+            3,
+            1
+          ]
+        ],
+        "allowed": {
+          "C0": [
+            [
+              "e_0_1",
+              2,
+              1
+            ],
+            [
+              "a_0_1",
+              1,
+              1
+            ],
+            [
+              "c_1_0",
+              3,
+              1
+            ],
+            [
+              "a_2_1",
+              4,
+              1
+            ],
+            [
+              "e_2_1",
+              3,
+              null
+            ]
+          ],
+          "C1": [],
+          "C2": []
+        }
+      },
+      {
+        "pair": [
+          "h_0_1_0",
+          "h_2_1_0"
+        ],
+        "seq": 276,
+        "verdict": "truncated",
+        "sent_at": 1796072044.942719,
+        "observed": [
+          [
+            "e_0_1",
+            2,
+            1
+          ],
+          [
+            "a_0_1",
+            1,
+            1
+          ],
+          [
+            "c_1_0",
+            3,
+            1
+          ]
+        ],
+        "allowed": {
+          "C0": [
+            [
+              "e_0_1",
+              2,
+              1
+            ],
+            [
+              "a_0_1",
+              1,
+              1
+            ],
+            [
+              "c_1_0",
+              3,
+              1
+            ],
+            [
+              "a_2_1",
+              4,
+              1
+            ],
+            [
+              "e_2_1",
+              3,
+              null
+            ]
+          ],
+          "C1": [],
+          "C2": []
+        }
+      },
+      {
+        "pair": [
+          "h_0_1_0",
+          "h_2_1_0"
+        ],
+        "seq": 277,
+        "verdict": "truncated",
+        "sent_at": 1796072044.9527056,
+        "observed": [
+          [
+            "e_0_1",
+            2,
+            1
+          ],
+          [
+            "a_0_1",
+            1,
+            1
+          ]
+        ],
+        "allowed": {
+          "C0": [
+            [
+              "e_0_1",
+              2,
+              1
+            ],
+            [
+              "a_0_1",
+              1,
+              1
+            ],
+            [
+              "c_1_0",
+              3,
+              1
+            ],
+            [
+              "a_2_1",
+              4,
+              1
+            ],
+            [
+              "e_2_1",
+              3,
+              null
+            ]
+          ],
+          "C1": [],
+          "C2": []
+        }
+      },
+      {
+        "pair": [
+          "h_0_1_0",
+          "h_0_0_0"
+        ],
+        "seq": 278,
+        "verdict": "truncated",
+        "sent_at": 1796072044.9627435,
+        "observed": [
+          [
+            "e_0_1",
+            1,
+            1
+          ]
+        ],
+        "allowed": {
+          "C0": [
+            [
+              "e_0_1",
+              1,
+              1
+            ],
+            [
+              "a_0_0",
+              3,
+              1
+            ],
+            [
+              "e_0_0",
+              3,
+              null
+            ]
+          ],
+          "C1": [],
+          "C2": []
+        }
+      },
+      {
+        "pair": [
+          "h_1_0_0",
+          "h_1_1_0"
+        ],
+        "seq": 274,
+        "verdict": "truncated",
+        "sent_at": 1796072044.9440937,
+        "observed": [
+          [
+            "e_1_0",
+            2,
+            1
+          ],
+          [
+            "a_1_1",
+            4,
+            1
+          ]
+        ],
+        "allowed": {
+          "C0": [
+            [
+              "e_1_0",
+              2,
+              1
+            ],
+            [
+              "a_1_1",
+              4,
+              1
+            ],
+            [
+              "e_1_1",
+              3,
+              null
+            ]
+          ],
+          "C1": [],
+          "C2": []
+        }
+      }
+    ],
+    "send_errors": 0,
+    "capture_drops": 0
+  }
+}

@@ -1,0 +1,77 @@
+[
+  {
+    "scale": "dev",
+    "scenario": "hosts",
+    "2pc_ops": 1424.8,
+    "2pc_max_overhead_pct": 88.83,
+    "subset_ops": 279.7,
+    "subset_ops_pct": 19.6,
+    "subset_install_ops_pct": 0.8,
+    "subset_max_overhead_pct": 2.81
+  },
+  {
+    "scale": "dev",
+    "scenario": "routes",
+    "2pc_ops": 1904.0,
+    "2pc_max_overhead_pct": 99.83,
+    "subset_ops": 378.6,
+    "subset_ops_pct": 19.9,
+    "subset_install_ops_pct": 19.8,
+    "subset_max_overhead_pct": 22.9
+  },
+  {
+    "scale": "dev",
+    "scenario": "both",
+    "2pc_ops": 1442.7,
+    "2pc_max_overhead_pct": 93.64,
+    "subset_ops": 501.1,
+    "subset_ops_pct": 34.7,
+    "subset_install_ops_pct": 20.9,
+    "subset_max_overhead_pct": 29.81
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "2pc_ops": 219699.4,
+    "2pc_max_overhead_pct": 83.71,
+    "subset_ops": 40978.7,
+    "subset_ops_pct": 18.7,
+    "subset_install_ops_pct": 2.8,
+    "subset_max_overhead_pct": 16.25,
+    "paper_2pc_ops": 239830,
+    "paper_2pc_max_overhead_pct": 92,
+    "paper_subset_ops": 119003,
+    "paper_subset_ops_pct": 49.6,
+    "paper_subset_max_overhead_pct": 20
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "2pc_ops": 285504.0,
+    "2pc_max_overhead_pct": 99.97,
+    "subset_ops": 56696.6,
+    "subset_ops_pct": 19.9,
+    "subset_install_ops_pct": 19.7,
+    "subset_max_overhead_pct": 21.32,
+    "paper_2pc_ops": 266234,
+    "paper_2pc_max_overhead_pct": 100,
+    "paper_subset_ops": 123929,
+    "paper_subset_ops_pct": 46.5,
+    "paper_subset_max_overhead_pct": 10
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "2pc_ops": 219895.7,
+    "2pc_max_overhead_pct": 85.01,
+    "subset_ops": 76580.6,
+    "subset_ops_pct": 34.8,
+    "subset_install_ops_pct": 22.1,
+    "subset_max_overhead_pct": 26.2,
+    "paper_2pc_ops": 239830,
+    "paper_2pc_max_overhead_pct": 92,
+    "paper_subset_ops": 142379,
+    "paper_subset_ops_pct": 59.4,
+    "paper_subset_max_overhead_pct": 20
+  }
+]

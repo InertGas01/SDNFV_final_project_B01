@@ -17,6 +17,7 @@ class SimulationResult:
     switch_overheads: dict[str, float]
     max_overhead: float
     final_matches_target: bool
+    ops_arm: int = 0
 
 
 def simulate_update(
@@ -34,6 +35,8 @@ def simulate_update(
     ops_add = 0
     ops_modify = 0
     ops_delete = 0
+    ops_arm = 0
+    armed: list[Rule] = []
 
     for phase in plan.phases:
         for op in phase.ops:
@@ -50,11 +53,23 @@ def simulate_update(
             elif op.op_type == "DELETE":
                 tbl.pop(mk, None)
                 ops_delete += 1
+            elif op.op_type == "ARM":
+                if mk not in tbl:
+                    raise ValueError(f"ARM on a rule that is not installed: {op.rule}")
+                armed.append(op.rule)
+                ops_arm += 1
+            elif op.op_type == "DELETE_BATCH":
+                for key in [k for k in tbl if k[3] == op.rule.match_vlan]:
+                    del tbl[key]
+                ops_delete += 1
             else:
                 raise ValueError(f"Unknown op_type: {op.op_type}")
 
             if len(tbl) > peak_rules[sw]:
                 peak_rules[sw] = len(tbl)
+
+    for rule in armed:  # every armed rule eventually idles out
+        tables[rule.switch].pop(rule.match_key(), None)
 
     switch_overheads: dict[str, float] = {}
     for sw in switches:
@@ -73,10 +88,11 @@ def simulate_update(
         ops_add=ops_add,
         ops_modify=ops_modify,
         ops_delete=ops_delete,
-        ops_install=ops_add + ops_modify,
-        ops_total=ops_add + ops_modify + ops_delete,
+        ops_install=ops_add + ops_modify + ops_arm,
+        ops_total=ops_add + ops_modify + ops_delete + ops_arm,
         peak_rules=peak_rules,
         switch_overheads=switch_overheads,
         max_overhead=max_overhead,
         final_matches_target=final_matches_target,
+        ops_arm=ops_arm,
     )

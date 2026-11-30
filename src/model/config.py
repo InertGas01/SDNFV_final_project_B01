@@ -29,10 +29,14 @@ def build_config(
     topo: FatTreeTopology,
     routes: dict[tuple[str, str], list[str]],
     version: int,
+    pair_versions: dict[tuple[str, str], int] | None = None,
 ) -> Config:
+    """pair_versions overrides the version tag per host pair (used by Subset)."""
+    default_version = version
     rules_by_sw: dict[str, list[Rule]] = {sw: [] for sw in topo.switches}
 
     for (src, dst), path in routes.items():
+        version = pair_versions[(src, dst)] if pair_versions else default_version
         src_mac = topo.host_mac[src]
         dst_mac = topo.host_mac[dst]
 

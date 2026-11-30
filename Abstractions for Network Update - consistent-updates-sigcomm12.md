@@ -93,13 +93,13 @@ But finding this ordering and verifying that it behaves correctly requires perfo
 
 We believe that any energy the programmer devotes to navigating this space would be better spent in other ways. The tedious job of finding a safe sequence of commands that implement an update should be factored out, optimized, and reused across many applications. This is the main achievement of this paper. To implement the update using our abstractions, the programmer would simply write:
 
-## per\_packet\_update(config2)
+> per\_packet\_update(config2)
 
 Here config2 represents the new global network configuration. The per-packet update library analyzes the configuration and topology and selects a suitable mechanism to implement the update. Note that the programmer does not write any tricky code, does not need to consider how to synchronize switch update commands, and does not need to consider the packets in flight across the network. The per\_packet\_update library handles all of the low-level details, and even attempts to select a mechanism that minimizes the cost of implementing the update.
 
 Further, suppose the programmer knows that the security policy holds initially but wants to be sure it is enforced continuously through the update process and also afterwards when config2 is in force. In this case, the programmer can execute another command:
 
-## ok = verify(config2, topo, pol)
+> ok = verify(config2, topo, pol)
 
 If the boolean ok is true, then the security policy represented by pol holds continuously. If not, the programmer has made a mistake and can work on debugging it. The policy pol itself is expressed in a common specification language called CTL and is verified with the help of a model checker. We supply a library of common network properties such as loop-freeness for use with our system and programmers can write their own custom properties.
 
@@ -500,9 +500,9 @@ The first routing scenario, where hosts are added or removed, demonstrates the p
 
 <table><tr><td>Application</td><td>Topology</td><td>Update</td><td colspan="2">2PC</td><td colspan="3">Subset</td></tr><tr><td></td><td></td><td></td><td>Ops</td><td>Max Overhead</td><td>Ops</td><td>Ops %</td><td>Max Overhead</td></tr><tr><td rowspan="9">Routing</td><td rowspan="3">Fat Tree</td><td>Hosts</td><td>239830</td><td>92%</td><td>119003</td><td>50%</td><td>20%</td></tr><tr><td>Routes</td><td>266234</td><td>100%</td><td>123929</td><td>47%</td><td>10%</td></tr><tr><td>Both</td><td>239830</td><td>92%</td><td>142379</td><td>59%</td><td>20%</td></tr><tr><td rowspan="3">Waxman</td><td>Hosts</td><td>273514</td><td>88%</td><td>136230</td><td>49%</td><td>66%</td></tr><tr><td>Routes</td><td>299300</td><td>90%</td><td>116038</td><td>39%</td><td>9%</td></tr><tr><td>Both</td><td>267434</td><td>91%</td><td>143503</td><td>54%</td><td>66%</td></tr><tr><td rowspan="3">Small World</td><td>Hosts</td><td>320758</td><td>80%</td><td>158792</td><td>50%</td><td>30%</td></tr><tr><td>Routes</td><td>326884</td><td>85%</td><td>134734</td><td>41%</td><td>23%</td></tr><tr><td>Both</td><td>314670</td><td>90%</td><td>180121</td><td>57%</td><td>41%</td></tr><tr><td rowspan="9">Multicast</td><td rowspan="3">Fat Tree</td><td>Hosts</td><td>1043</td><td>100%</td><td>885</td><td>85%</td><td>100%</td></tr><tr><td>Routes</td><td>1170</td><td>100%</td><td>634</td><td>54%</td><td>57%</td></tr><tr><td>Both</td><td>1043</td><td>100%</td><td>949</td><td>91%</td><td>100%</td></tr><tr><td rowspan="3">Waxman</td><td>Hosts</td><td>1037</td><td>100%</td><td>813</td><td>78%</td><td>100%</td></tr><tr><td>Routes</td><td>1132</td><td>85%</td><td>421</td><td>37%</td><td>50%</td></tr><tr><td>Both</td><td>1005</td><td>100%</td><td>821</td><td>82%</td><td>100%</td></tr><tr><td rowspan="3">Small World</td><td>Hosts</td><td>1133</td><td>100%</td><td>1133</td><td>100%</td><td>100%</td></tr><tr><td>Routes</td><td>1114</td><td>90%</td><td>537</td><td>48%</td><td>66%</td></tr><tr><td>Both</td><td>1008</td><td>100%</td><td>1008</td><td>100%</td><td>100%</td></tr></table>
 
-Experimental results comparing two-phase update (2PC) with our subset optimization (Subset). We add or remove hosts and change routes to trigger configuration updates. The Ops column measures the number of OpenFlow install operations used in each situation. The Subset portion of the table also has an additional column (Ops %) that tabulates (Subset Ops / 2PC Ops). Overhead measures the extra rules concurrently installed on a switch by our update mechanisms. We pessimistically present the maximum of the overheads for all switches in the network – there may be many switches in the network that never suffer that maximum overhead.
+*Experimental results comparing two-phase update (2PC) with our subset optimization (Subset). We add or remove hosts and change routes to trigger configuration updates. The Ops column measures the number of OpenFlow install operations used in each situation. The Subset portion of the table also has an additional column (Ops %) that tabulates (Subset Ops / 2PC Ops). Overhead measures the extra rules concurrently installed on a switch by our update mechanisms. We pessimistically present the maximum of the overheads for all switches in the network – there may be many switches in the network that never suffer that maximum overhead.*
 
-## Table 2: Experimental results.
+*Table 2: Experimental results.*
 
 Our optimizations yield fewer improvements for the multicast example, due to the nature of the example: when the spanning tree changes, almost all paths change, triggering an expensive update.
 

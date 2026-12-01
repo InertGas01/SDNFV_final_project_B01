@@ -1,0 +1,206 @@
+[
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "2pc",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 61962,
+    "traces_checked": 123924,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "2pc",
+    "cleanup": "batch",
+    "seeds": 1,
+    "pair_updates_checked": 61962,
+    "traces_checked": 123924,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "2pc",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 61962,
+    "traces_checked": 123924,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "subset",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 20178,
+    "traces_checked": 40356,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "subset",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 20178,
+    "traces_checked": 40356,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "hosts",
+    "strategy": "naive",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 20178,
+    "traces_checked": 108748,
+    "violations": {
+      "truncated": 68392
+    },
+    "consistent": false
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "2pc",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 73344,
+    "traces_checked": 146688,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "2pc",
+    "cleanup": "batch",
+    "seeds": 1,
+    "pair_updates_checked": 73344,
+    "traces_checked": 146688,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "2pc",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 73344,
+    "traces_checked": 146688,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "subset",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 13824,
+    "traces_checked": 27648,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "subset",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 13824,
+    "traces_checked": 27648,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "routes",
+    "strategy": "naive",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 13824,
+    "traces_checked": 96356,
+    "violations": {
+      "truncated": 68708
+    },
+    "consistent": false
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "2pc",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 63054,
+    "traces_checked": 126108,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "2pc",
+    "cleanup": "batch",
+    "seeds": 1,
+    "pair_updates_checked": 63054,
+    "traces_checked": 126108,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "2pc",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 63054,
+    "traces_checked": 126108,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "subset",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 29146,
+    "traces_checked": 58292,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "subset",
+    "cleanup": "idle",
+    "seeds": 1,
+    "pair_updates_checked": 29146,
+    "traces_checked": 58292,
+    "violations": {},
+    "consistent": true
+  },
+  {
+    "scale": "paper",
+    "scenario": "both",
+    "strategy": "naive",
+    "cleanup": "delete",
+    "seeds": 1,
+    "pair_updates_checked": 29146,
+    "traces_checked": 169584,
+    "violations": {
+      "truncated": 111292
+    },
+    "consistent": false
+  }
+]

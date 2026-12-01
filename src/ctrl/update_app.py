@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import csv
 import json
 import os
 from pathlib import Path
+import time
 
 from os_ken.base import app_manager
 from os_ken.controller import ofp_event
@@ -15,14 +17,25 @@ from os_ken.controller.handler import (
 from os_ken.lib import hub
 from os_ken.ofproto import ofproto_v1_3
 
-from src.model.config import Config, Rule, build_config
+from src.model.config import Config, Rule
 from src.model.scenarios import generate_scenario_routes
-from src.model.update import UpdatePlan, build_2pc_plan
+from src.model.strategy import build_configs, build_plan, run_tag, validate
+from src.model.update import UpdatePlan
 from src.sim.metrics import simulate_update
 from src.topo.fattree import build_dev_fattree, build_paper_fattree
 
 
-class TwoPhaseUpdateApp(app_manager.OSKenApp):
+class FlowCountQuery:
+    """One flow-count query to every switch, matched to its replies by xid."""
+
+    def __init__(self, xids: dict[tuple[int, int], int], started: float):
+        self.pending = xids  # (dpid, xid) -> dpid
+        self.started = started
+        self.counts: dict[int, int] = {}
+        self.done = hub.Event()
+
+
+class ConsistentUpdateApp(app_manager.OSKenApp):
     OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
     FLOW_PRIORITY = 100
 
@@ -34,6 +47,18 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
         self.drain_sec = float(os.environ.get("SDN_DRAIN_SEC", "2.0"))
         self.init_wait_sec = float(os.environ.get("SDN_INIT_WAIT_SEC", "2.0"))
 
+        self.strategy = os.environ.get("SDN_STRATEGY", "2pc")
+        self.cleanup = os.environ.get("SDN_CLEANUP", "delete")
+        validate(self.strategy, self.cleanup)
+        self.idle_timeout = int(os.environ.get("SDN_IDLE_TIMEOUT", "2"))
+        self.poll_interval = float(os.environ.get("SDN_POLL_INTERVAL", "0.1"))
+        # Pause between switches; only meaningful to widen the naive update's race window.
+        self.switch_gap = float(os.environ.get("SDN_SWITCH_GAP_SEC", "0"))
+        self.results_dir = Path(os.environ.get("SDN_RESULTS_DIR", "results"))
+        # Shared with run_mininet.py; when set, wait for its probes before updating.
+        run_dir = os.environ.get("SDN_RUN_DIR")
+        self.run_dir = Path(run_dir) if run_dir else None
+
         self.topo = build_paper_fattree() if self.scale == "paper" else build_dev_fattree()
         self.dpid_to_sw = {dpid: sw for sw, dpid in self.topo.switch_dpid.items()}
         self.sw_to_dpid = dict(self.topo.switch_dpid)
@@ -44,9 +69,13 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
         self.barrier_pending: set[int] = set()
         self.barrier_event = hub.Event()
 
-        self.stats_pending: set[int] = set()
-        self.stats_counts: dict[int, int] = {}
-        self.stats_event = hub.Event()
+        self.queries: list[FlowCountQuery] = []
+        self.of_errors = 0
+        self.polling = False
+        self.samples: list[dict] = []
+        self.poll_timeouts = 0
+        self.step_label = 0
+        self.phase_label = ""
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def switch_features_handler(self, ev):
@@ -92,14 +121,21 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
 
     @set_ev_cls(ofp_event.EventOFPAggregateStatsReply, MAIN_DISPATCHER)
     def aggregate_stats_reply_handler(self, ev):
-        dpid = ev.msg.datapath.id
+        key = (ev.msg.datapath.id, ev.msg.xid)
         body = ev.msg.body
         flow_count = body[0].flow_count if isinstance(body, list) else body.flow_count
-        self.stats_counts[dpid] = int(flow_count)
-        if dpid in self.stats_pending:
-            self.stats_pending.remove(dpid)
-            if not self.stats_pending:
-                self.stats_event.set()
+        for query in self.queries:
+            if key in query.pending:
+                del query.pending[key]
+                query.counts[key[0]] = int(flow_count)
+                if not query.pending:
+                    query.done.set()
+                return
+
+    @set_ev_cls(ofp_event.EventOFPErrorMsg, [CONFIG_DISPATCHER, MAIN_DISPATCHER])
+    def error_handler(self, ev):
+        self.of_errors += 1
+        self.logger.error("OpenFlow error: type=%s code=%s", ev.msg.type, ev.msg.code)
 
     def _build_match(self, datapath, rule: Rule):
         ofproto = datapath.ofproto
@@ -130,19 +166,22 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
         actions.append(parser.OFPActionOutput(rule.out_port))
         return [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, actions)]
 
-    def _send_rule_op(self, op_type: str, rule: Rule) -> None:
+    def _send_rule_op(self, op_type: str, rule: Rule, idle_timeout: int = 0) -> None:
         dpid = self.sw_to_dpid[rule.switch]
         datapath = self.datapaths[dpid]
         ofproto = datapath.ofproto
         parser = datapath.ofproto_parser
         match = self._build_match(datapath, rule)
 
-        if op_type == "ADD":
+        if op_type in ("ADD", "ARM"):
+            # ADD with an identical match and priority replaces the rule. MODIFY could not
+            # be used to arm it: OpenFlow MODIFY leaves existing timeouts unchanged.
             mod = parser.OFPFlowMod(
                 datapath=datapath,
                 table_id=0,
                 command=ofproto.OFPFC_ADD,
                 cookie=rule.cookie,
+                idle_timeout=idle_timeout,
                 priority=self.FLOW_PRIORITY,
                 match=match,
                 instructions=self._build_instructions(datapath, rule),
@@ -168,6 +207,17 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
                 priority=self.FLOW_PRIORITY,
                 match=match,
             )
+        elif op_type == "DELETE_BATCH":
+            # Matches on VLAN rather than cookie: MODIFY does not rewrite cookies, so live
+            # ingress rules still carry the old one.
+            mod = parser.OFPFlowMod(
+                datapath=datapath,
+                table_id=0,
+                command=ofproto.OFPFC_DELETE,
+                out_port=ofproto.OFPP_ANY,
+                out_group=ofproto.OFPG_ANY,
+                match=parser.OFPMatch(vlan_vid=ofproto.OFPVID_PRESENT | rule.match_vlan),
+            )
         else:
             raise ValueError(f"Unsupported op_type: {op_type}")
 
@@ -183,13 +233,11 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
         if not self.barrier_event.wait(timeout=timeout):
             raise TimeoutError(f"Barrier timeout waiting for dpids: {sorted(self.barrier_pending)}")
 
-    def _query_flow_counts(self, timeout: float = 60.0) -> dict[str, int]:
-        dpids = list(self.datapaths.keys())
-        self.stats_pending = set(dpids)
-        self.stats_counts = {}
-        self.stats_event = hub.Event()
-        for dpid in dpids:
-            dp = self.datapaths[dpid]
+    def _send_flow_count_query(self) -> FlowCountQuery:
+        query = FlowCountQuery({}, time.time())
+        self.queries.append(query)
+        requests = []
+        for dpid, dp in list(self.datapaths.items()):
             ofproto = dp.ofproto
             parser = dp.ofproto_parser
             req = parser.OFPAggregateStatsRequest(
@@ -202,10 +250,54 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
                 cookie_mask=0,
                 match=parser.OFPMatch(),
             )
+            dp.set_xid(req)
+            query.pending[(dpid, req.xid)] = dpid
+            requests.append((dp, req))
+        # Register every xid first: send_msg may yield and let replies in.
+        for dp, req in requests:
             dp.send_msg(req)
-        if not self.stats_event.wait(timeout=timeout):
-            raise TimeoutError(f"Stats timeout waiting for dpids: {sorted(self.stats_pending)}")
-        return {self.dpid_to_sw[dpid]: count for dpid, count in self.stats_counts.items()}
+        return query
+
+    def _wait_flow_count_query(self, query: FlowCountQuery, timeout: float) -> dict[str, int]:
+        try:
+            if not query.done.wait(timeout=timeout):
+                missing = sorted(set(query.pending.values()))
+                raise TimeoutError(f"Stats timeout waiting for dpids: {missing}")
+        finally:
+            self.queries.remove(query)
+        return {self.dpid_to_sw[dpid]: count for dpid, count in query.counts.items()}
+
+    def _query_flow_counts(self, timeout: float = 60.0) -> dict[str, int]:
+        return self._wait_flow_count_query(self._send_flow_count_query(), timeout)
+
+    def _poll_loop(self) -> None:
+        """Sample every switch's flow count every poll_interval seconds during an update."""
+        while self.polling:
+            begin = time.time()
+            query = self._send_flow_count_query()
+            step, phase = self.step_label, self.phase_label
+            try:
+                counts = self._wait_flow_count_query(query, timeout=5.0)
+            except TimeoutError:
+                self.poll_timeouts += 1
+            else:
+                if self.polling:
+                    self._record_sample(begin, step, phase, counts)
+            hub.sleep(max(0.0, self.poll_interval - (time.time() - begin)))
+
+    def _record_sample(self, t: float, step: int, phase: str, counts: dict[str, int]) -> None:
+        self.samples.append(
+            {"t": t, "t_reply": time.time(), "step": step, "phase": phase, "counts": counts}
+        )
+
+    def _wait_for_expiry(self, expected: dict[str, int]) -> bool:
+        """Wait until armed rules have idled out (OVS only checks about once a second)."""
+        deadline = time.time() + self.idle_timeout + 20.0
+        while time.time() < deadline:
+            if self._query_flow_counts() == expected:
+                return True
+            hub.sleep(max(self.poll_interval, 0.05))
+        return False
 
     def _install_initial_config(self, cfg: Config) -> dict[str, int]:
         for sw in self.topo.switches:
@@ -214,59 +306,148 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
         self._barrier_all()
         return self._query_flow_counts()
 
-    def _execute_plan(self, old_cfg: Config, new_cfg: Config, plan: UpdatePlan) -> dict:
+    def _execute_plan(self, old_cfg: Config, new_cfg: Config, plan: UpdatePlan, step: int) -> dict:
         sim_res = simulate_update(old_cfg, new_cfg, plan)
-
-        counts = self._query_flow_counts()
-        peak_measured = dict(counts)
-        sent_add = 0
-        sent_modify = 0
-        sent_delete = 0
-
-        for phase in plan.phases:
-            for op in phase.ops:
-                self._send_rule_op(op.op_type, op.rule)
-                if op.op_type == "ADD":
-                    sent_add += 1
-                elif op.op_type == "MODIFY":
-                    sent_modify += 1
-                elif op.op_type == "DELETE":
-                    sent_delete += 1
-            if phase.barrier:
-                self._barrier_all()
-            counts = self._query_flow_counts()
-            for sw, cnt in counts.items():
-                if cnt > peak_measured[sw]:
-                    peak_measured[sw] = cnt
-            if phase.drain and self.drain_sec > 0:
-                hub.sleep(self.drain_sec)
-
-        measured_overheads: dict[str, float] = {}
-        for sw in self.topo.switches:
-            denom = max(len(old_cfg.get(sw, frozenset())), len(new_cfg.get(sw, frozenset())))
-            if denom == 0:
-                continue
-            measured_overheads[sw] = (peak_measured[sw] - denom) / denom
-
-        measured_max_oh = max(measured_overheads.values()) if measured_overheads else 0.0
         expected_final = {sw: len(new_cfg.get(sw, frozenset())) for sw in self.topo.switches}
+        denoms = {
+            sw: max(len(old_cfg.get(sw, frozenset())), len(new_cfg.get(sw, frozenset())))
+            for sw in self.topo.switches
+        }
 
+        self.step_label = step
+        self.phase_label = "start"
+        first_sample = len(self.samples)
+        errors_before, timeouts_before = self.of_errors, self.poll_timeouts
+        boundary_samples = 0
+        sent = {"ADD": 0, "MODIFY": 0, "DELETE": 0, "ARM": 0, "DELETE_BATCH": 0}
+
+        def sample_boundary(phase: str) -> dict[str, int]:
+            nonlocal boundary_samples
+            boundary_samples += 1
+            begin = time.time()
+            result = self._query_flow_counts()
+            self._record_sample(begin, step, phase, result)
+            return result
+
+        t_start = time.time()
+        counts = sample_boundary("start")
+        self.polling = self.poll_interval > 0
+        poller = hub.spawn(self._poll_loop) if self.polling else None
+        expired = True
+        phase_times: dict[str, float] = {}
+
+        try:
+            for phase in plan.phases:
+                self.phase_label = phase.name
+                phase_begin = time.time()
+                prev_switch = None
+                for op in phase.ops:
+                    if self.switch_gap and prev_switch not in (None, op.rule.switch):
+                        hub.sleep(self.switch_gap)
+                    prev_switch = op.rule.switch
+                    self._send_rule_op(op.op_type, op.rule, op.idle_timeout)
+                    sent[op.op_type] += 1
+                if phase.barrier:
+                    self._barrier_all()
+                counts = sample_boundary(phase.name)
+                if phase.drain and self.drain_sec > 0:
+                    hub.sleep(self.drain_sec)
+                if phase.await_expiry:
+                    expired = self._wait_for_expiry(expected_final)
+                phase_times[phase.name] = round(time.time() - phase_begin, 4)
+            t_end = time.time()
+            counts = sample_boundary("end")
+        finally:
+            self.polling = False
+            if poller is not None:
+                hub.joinall([poller])
+
+        samples = sorted(self.samples[first_sample:], key=lambda x: x["t"])
+        peak_measured = {
+            sw: max(smp["counts"][sw] for smp in samples) for sw in self.topo.switches
+        }
+        overheads = {
+            sw: (peak_measured[sw] - denoms[sw]) / denoms[sw]
+            for sw in self.topo.switches
+            if denoms[sw]
+        }
+
+        def extra_rules(smp: dict) -> int:
+            return sum(max(0, smp["counts"][sw] - denoms[sw]) for sw in self.topo.switches)
+
+        rule_seconds = 0.0
+        for a, b in zip(samples, samples[1:]):
+            rule_seconds += (extra_rules(a) + extra_rules(b)) / 2 * (b["t"] - a["t"])
+        for smp in samples:
+            smp["extra_rules"] = extra_rules(smp)
+            smp["max_overhead"] = max(
+                (max(0, smp["counts"][sw] - denoms[sw]) / denoms[sw])
+                for sw in self.topo.switches
+                if denoms[sw]
+            )
+
+        install = sent["ADD"] + sent["MODIFY"] + sent["ARM"]
+        total = sum(sent.values())
+        measured_max_oh = max(overheads.values()) if overheads else 0.0
         return {
             "old_version": plan.old_version,
             "new_version": plan.new_version,
             "sim_ops_install": sim_res.ops_install,
-            "measured_ops_install": sent_add + sent_modify,
+            "measured_ops_install": install,
             "sim_ops_total": sim_res.ops_total,
-            "measured_ops_total": sent_add + sent_modify + sent_delete,
+            "measured_ops_total": total,
             "sim_max_overhead_pct": round(sim_res.max_overhead * 100.0, 4),
             "measured_max_overhead_pct": round(measured_max_oh * 100.0, 4),
-            "ops_exact_match": (
-                sent_add + sent_modify == sim_res.ops_install
-                and sent_add + sent_modify + sent_delete == sim_res.ops_total
-            ),
+            "ops_exact_match": install == sim_res.ops_install and total == sim_res.ops_total,
             "peak_exact_match": peak_measured == sim_res.peak_rules,
             "final_count_exact_match": counts == expected_final,
+            "messages": sent,
+            "cleanup_messages": len(plan.phases[-1].ops) if len(plan.phases) > 1 else 0,
+            "old_rules_expired": expired,
+            "openflow_errors": self.of_errors - errors_before,
+            "polled_samples": len(samples) - boundary_samples,
+            "boundary_samples": boundary_samples,
+            "poll_timeouts": self.poll_timeouts - timeouts_before,
+            "t_start": t_start,
+            "t_end": t_end,
+            "duration_sec": round(t_end - t_start, 4),
+            "phase_sec": phase_times,
+            "extra_rule_seconds": round(rule_seconds, 2),
         }
+
+    def _write_timeseries(self, path: Path) -> None:
+        samples = sorted(self.samples, key=lambda x: x["t"])
+        t0 = samples[0]["t"]
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                ["t_sec", "reply_ms", "step", "phase", "total_rules", "extra_rules",
+                 "max_overhead_pct", *self.topo.switches]
+            )
+            for smp in samples:
+                writer.writerow(
+                    [
+                        round(smp["t"] - t0, 4),
+                        round((smp["t_reply"] - smp["t"]) * 1000, 2),
+                        smp["step"],
+                        smp["phase"],
+                        sum(smp["counts"].values()),
+                        smp["extra_rules"],
+                        round(smp["max_overhead"] * 100, 4),
+                        *(smp["counts"][sw] for sw in self.topo.switches),
+                    ]
+                )
+
+    def _sync_with_probes(self) -> None:
+        if self.run_dir is None:
+            return
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "c0_ready").touch()
+        deadline = time.time() + 60.0
+        while not (self.run_dir / "probe_ready").exists():
+            if time.time() > deadline:
+                raise TimeoutError("run_mininet.py did not report probe_ready")
+            hub.sleep(0.1)
 
     def _run_experiment(self) -> None:
         try:
@@ -276,10 +457,7 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
             route_seq = generate_scenario_routes(
                 self.topo, scenario=self.scenario, seed=self.seed, steps=2
             )
-            configs = [
-                build_config(self.topo, routes, version=i + 1)
-                for i, routes in enumerate(route_seq)
-            ]
+            configs = build_configs(self.topo, route_seq, self.strategy)
 
             self.logger.info(
                 "Installing initial C0 (%s / %s / seed=%d)...",
@@ -292,18 +470,16 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
             c0_match = c0_counts == expected_c0
             self.logger.info("C0 installed. Exact count match: %s", c0_match)
 
+            self._sync_with_probes()
             if self.init_wait_sec > 0:
                 hub.sleep(self.init_wait_sec)
 
             step_reports = []
             for idx in range(len(configs) - 1):
-                plan = build_2pc_plan(
-                    configs[idx],
-                    configs[idx + 1],
-                    old_version=idx + 1,
-                    new_version=idx + 2,
+                plan = build_plan(
+                    configs, idx, self.strategy, self.cleanup, self.idle_timeout, self.seed
                 )
-                report = self._execute_plan(configs[idx], configs[idx + 1], plan)
+                report = self._execute_plan(configs[idx], configs[idx + 1], plan, idx)
                 step_reports.append(report)
                 self.logger.info(
                     "Step C%d->C%d | Ops(sim=%d, real=%d) | MaxOH(sim=%.2f%%, real=%.2f%%) | peak_match=%s",
@@ -316,23 +492,36 @@ class TwoPhaseUpdateApp(app_manager.OSKenApp):
                     report["peak_exact_match"],
                 )
 
-            all_passed = c0_match and all(
-                r["ops_exact_match"] and r["peak_exact_match"] and r["final_count_exact_match"]
+            all_passed = c0_match and self.of_errors == 0 and all(
+                r["ops_exact_match"]
+                and r["peak_exact_match"]
+                and r["final_count_exact_match"]
+                and r["old_rules_expired"]
                 for r in step_reports
             )
 
-            out_dir = Path("results")
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / f"mininet_verify_{self.scale}_{self.scenario}_seed{self.seed}.json"
+            self.results_dir.mkdir(parents=True, exist_ok=True)
+            tag = run_tag(self.scale, self.scenario, self.seed, self.strategy, self.cleanup)
+            self._write_timeseries(self.results_dir / f"timeseries_{tag}.csv")
+            out_path = self.results_dir / f"mininet_verify_{tag}.json"
             payload = {
                 "scale": self.scale,
                 "scenario": self.scenario,
                 "seed": self.seed,
+                "strategy": self.strategy,
+                "cleanup": self.cleanup,
+                "idle_timeout_sec": self.idle_timeout if self.cleanup == "idle" else None,
+                "drain_sec": self.drain_sec,
+                "poll_interval_sec": self.poll_interval,
                 "c0_exact_match": c0_match,
                 "all_exact_match": all_passed,
+                "openflow_errors": self.of_errors,
                 "steps": step_reports,
             }
-            out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            # Atomic: run_mininet.py waits for this file to appear.
+            tmp = out_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.rename(out_path)
             self.logger.info("Verification complete (all_exact_match=%s) -> %s", all_passed, out_path)
         except Exception:
             self.logger.exception("Experiment failed")

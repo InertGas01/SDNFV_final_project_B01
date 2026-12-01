@@ -1,7 +1,7 @@
 # 重現計畫：Fat Tree × Routing × 2PC（Reitblatt et al., SIGCOMM'12, Table 2）
 
 > 專題 B01 — Abstractions for Network Update
-> 環境：Mininet + Ryu（依選題報告）
+> 環境：Docker（Ubuntu 22.04）+ Mininet + OVS userspace datapath + os-ken（選題報告原訂 Ryu，改用原因見 §9.1）
 > 建立日期：2026-11-25
 
 ---
@@ -49,7 +49,7 @@
 | 亂數 | 每組情境跑 ≥10 個 seed，報 mean ± std | 降低單次抽樣偏差 |
 | 排空時間 (drain) | 固定 D 秒（如 2 s），可設定 | 論文未給值；Mininet 中封包傳遞延遲遠小於此 |
 
-> 原始 Kinetic（NOX 上的 Python 實作）目前沒有可直接取用的公開版本，因此改用 Ryu 重新實作。
+> 原始 Kinetic（NOX 上的 Python 實作）目前沒有可直接取用的公開版本，因此改用 os-ken 重新實作。
 
 ---
 
@@ -65,7 +65,7 @@ Ops 與 Overhead 這兩個指標**只取決於「新舊 config + 更新順序」
             └──────────┬───────────┬────────┘
                        │           │
         ┌──────────────▼──┐   ┌────▼──────────────────────┐
-        │ 離線模擬器        │   │ Ryu Controller             │
+        │ 離線模擬器        │   │ os-ken Controller          │
         │ 逐 op 計算每台    │   │ 依 UpdatePlan 下 FlowMod   │
         │ switch 規則數     │   │ + Barrier，於 Mininet 執行  │
         │ → Ops / Overhead │   │ → 實測流表大小 / 封包一致性 │
@@ -74,7 +74,7 @@ Ops 與 Overhead 這兩個指標**只取決於「新舊 config + 更新順序」
 ```
 
 - **離線模擬器**：秒級跑完全部 seed × 情境，產出 Table 2 的主要數字。
-- **Mininet + Ryu**：證明這些規則真的能裝上 OVS、真的能轉送，並以實測流表數量驗證模擬器；同時驗證 per-packet consistency（更新期間零掉包、無迴圈）。
+- **Mininet + os-ken**：證明這些規則真的能裝上 OVS、真的能轉送，並以實測流表數量驗證模擬器；同時驗證 per-packet consistency（更新期間零掉包、無迴圈）。
 - 同一份 `UpdatePlan` 餵給兩邊，避免「模擬的跟實際跑的是不同東西」。
 
 ---
@@ -92,7 +92,7 @@ Ops 與 Overhead 這兩個指標**只取決於「新舊 config + 更新順序」
 - Tie-breaking 依 §2.2 固定。
 
 ### 4.3 規則模型與版本標記（`model/config.py`）
-OpenFlow 1.3（Ryu 支援較好），VLAN VID 作為 version tag。每條路徑 `[s1, …, sn]` 產生：
+OpenFlow 1.3（os-ken 支援較好），VLAN VID 作為 version tag。每條路徑 `[s1, …, sn]` 產生：
 
 | 位置 | Match | Actions |
 |---|---|---|
@@ -135,8 +135,8 @@ OpenFlow 1.3（Ryu 支援較好），VLAN VID 作為 version tag。每條路徑 
 - `max_overhead = max_s overhead_s`
 - 一併輸出 overhead 分布（論文自己承認只報最大值偏悲觀，分布圖是加分項）
 
-### 4.7 Mininet + Ryu 執行（`ctrl/update_app.py`、`exp/run_mininet.py`）
-- Ryu app 讀入 UpdatePlan，依序送 FlowMod，每個 Phase 結束送 `OFPBarrierRequest` 並等回覆再進下一階段
+### 4.7 Mininet + os-ken 執行（`ctrl/update_app.py`、`exp/run_mininet.py`）
+- os-ken app 讀入 UpdatePlan，依序送 FlowMod，每個 Phase 結束送 `OFPBarrierRequest` 並等回覆再進下一階段
 - 控制器端計數實際送出的 FlowMod 數 → 必須等於模擬器的 Ops
 - 每個 Barrier 後 + 每 100 ms 對所有 switch 發 `OFPAggregateStatsRequest` 取 flow_count → 實測 peak，對照模擬器
 - **一致性檢查（加分）**：更新期間在抽樣的 host pair 間跑帶序號的 UDP 探測封包，統計掉包／重複；另跑一組「無版本、直接覆蓋規則」的 naive update 作對照，展示 2PC 的必要性
@@ -152,7 +152,7 @@ Final Project/
 │   ├── topo/fattree.py
 │   ├── model/{routing,config,update,scenarios}.py
 │   ├── sim/{metrics,run_sim}.py
-│   ├── ctrl/update_app.py      # Ryu app
+│   ├── ctrl/update_app.py      # os-ken app
 │   └── exp/{run_mininet,probe}.py
 ├── tests/                      # pytest：拓撲數量、規則生成、diff、overhead 公式
 ├── results/                    # CSV / JSON，每筆含 seed 與參數
@@ -198,7 +198,7 @@ Final Project/
 | 時間 | 負責 | 工作 | 完成標準 |
 |---|---|---|---|
 | 11/25–11/30 | 王屹閎 | 環境建置；拓撲、routing、Config、2PC UpdatePlan；離線模擬器 | 離線跑出 2PC 三種情境的 Ops / Max Overhead |
-| 12/01–12/07 | 王屹閎 | Ryu app 執行 UpdatePlan；dev-scale Mininet 交叉驗證 | Baseline 完成：模擬 = 實測 |
+| 12/01–12/07 | 王屹閎 | os-ken app 執行 UpdatePlan；dev-scale Mininet 交叉驗證 | Baseline 完成：模擬 = 實測 |
 | 12/01–12/07 | 陳元挺 | Subset 機制；paper-scale Mininet 跑通 | 重現版 Table 2 初稿 |
 | 12/08–12/15 | 陳元挺 | Timeout 延伸實驗（見 §9.3） | overhead-over-time 對比圖 |
 | 12/16–期末 | 共同 | 自動化量測腳本、多 seed、繪圖、一致性檢查、報告 | 最終表格與圖 |
@@ -210,9 +210,9 @@ Final Project/
 ### 9.1 環境
 | 風險 | 對策 |
 |---|---|
-| WSL2 預設 kernel 可能沒有 Open vSwitch kernel module，Mininet 無法用 kernel datapath | 優先用 VirtualBox/VMware 跑 Ubuntu 22.04（或官方 Mininet 2.3 VM）；若堅持 WSL2，改用 OVS userspace datapath 或自編 kernel |
-| Ryu 已停止維護，在 Python ≥ 3.10 有 eventlet 相容問題（本機 WSL 為 Ubuntu 26.04，系統 Python 過新） | 用 Python 3.8/3.9 venv（pyenv）並固定 `eventlet==0.30.2`；或改用 OpenStack 維護的 fork **os-ken**（API 幾乎相同） |
-| paper-scale 約 16 萬條規則、2PC 峰值約 32 萬，Ryu 下發較慢 | 離線模擬器提供主要數字；Mininet paper-scale 只跑少量 seed；FlowMod 批次送出、每 phase 才 Barrier |
+| WSL2 預設 kernel 可能沒有 Open vSwitch kernel module，Mininet 無法用 kernel datapath | 以 `Dockerfile` 建置 Ubuntu 22.04 容器，Mininet 使用 OVS userspace datapath（`--datapath user`），不需 kernel module |
+| Ryu 已停止維護，在 Python ≥ 3.10 有 eventlet 相容問題（本機 WSL 為 Ubuntu 26.04，系統 Python 過新） | 改用 OpenStack 維護的 fork **os-ken**（API 幾乎相同），於 Docker 容器內的 Python 3.10 執行 |
+| paper-scale 約 16 萬條規則、2PC 峰值約 32 萬，os-ken 下發較慢 | 離線模擬器提供主要數字；Mininet paper-scale 只跑少量 seed；FlowMod 批次送出、每 phase 才 Barrier |
 
 ### 9.2 方法
 | 風險 | 對策 |
@@ -233,6 +233,6 @@ Final Project/
 
 ## 10. 下一步
 
-1. 建好 Linux 實驗環境（VM + Mininet 2.3 + Ryu/os-ken），跑通 `ryu.app.simple_switch_13` + `mn --topo tree`
+1. 建好 Docker 實驗環境（Ubuntu 22.04 + Mininet 2.3 + OVS userspace datapath + os-ken），跑通 `src.ctrl.run_controller` + `src/exp/run_mininet.py`（dev-scale，指令見 README §2）
 2. 先寫 `tests/`：拓撲數量（48/192、20/16）、規則生成、overhead 公式的手算案例
 3. 實作 Model 層與離線模擬器 → 第一版 2PC 數字

@@ -6,9 +6,8 @@ import json
 from pathlib import Path
 import statistics
 
-from src.model.config import build_config
 from src.model.scenarios import generate_scenario_routes
-from src.model.update import build_2pc_plan
+from src.model.strategy import build_configs, build_plan
 from src.sim.metrics import simulate_update
 from src.topo.fattree import FatTreeTopology, build_dev_fattree, build_paper_fattree
 
@@ -23,6 +22,7 @@ def run_scale(
     scale_name: str,
     topo: FatTreeTopology,
     seeds: int,
+    strategy: str = "2pc",
 ) -> tuple[list[dict], list[dict]]:
     raw_rows: list[dict] = []
     summary_rows: list[dict] = []
@@ -36,16 +36,11 @@ def run_scale(
 
         for seed in range(seeds):
             route_seq = generate_scenario_routes(topo, scenario=scenario, seed=seed, steps=2)
-            configs = [build_config(topo, routes, version=i + 1) for i, routes in enumerate(route_seq)]
+            configs = build_configs(topo, route_seq, strategy)
 
             step_results = []
             for step_idx in range(len(configs) - 1):
-                plan = build_2pc_plan(
-                    configs[step_idx],
-                    configs[step_idx + 1],
-                    old_version=step_idx + 1,
-                    new_version=step_idx + 2,
-                )
+                plan = build_plan(configs, step_idx, strategy)
                 res = simulate_update(configs[step_idx], configs[step_idx + 1], plan)
                 if not res.final_matches_target:
                     raise RuntimeError(f"Final state mismatch on {scale_name}/{scenario}/seed={seed}")
@@ -68,7 +63,7 @@ def run_scale(
                     "scale": scale_name,
                     "switches": len(topo.switches),
                     "hosts": len(topo.hosts),
-                    "strategy": "2pc",
+                    "strategy": strategy,
                     "scenario": scenario,
                     "seed": seed,
                     "ops_install_sum": ops_install_sum,
@@ -88,7 +83,7 @@ def run_scale(
         summary_rows.append(
             {
                 "scale": scale_name,
-                "strategy": "2pc",
+                "strategy": strategy,
                 "scenario": scenario,
                 "seeds": seeds,
                 "ops_install_sum_mean": round(inst_sum_m, 1),
@@ -107,10 +102,52 @@ def run_scale(
     return raw_rows, summary_rows
 
 
+# Table 2 of the paper, Routing / Fat Tree.
+PAPER_TABLE2 = {
+    "hosts": {"2pc_ops": 239830, "2pc_oh": 92, "subset_ops": 119003, "subset_oh": 20},
+    "routes": {"2pc_ops": 266234, "2pc_oh": 100, "subset_ops": 123929, "subset_oh": 10},
+    "both": {"2pc_ops": 239830, "2pc_oh": 92, "subset_ops": 142379, "subset_oh": 20},
+}
+
+
+def write_table2(summary: list[dict], path: Path) -> None:
+    """Subset vs 2PC. Ops = install + modify + delete, averaged per update."""
+    by_key = {(r["scale"], r["scenario"], r["strategy"]): r for r in summary}
+    rows = []
+    for (scale, scenario, strategy), sub in by_key.items():
+        base = by_key.get((scale, scenario, "2pc"))
+        if strategy != "subset" or base is None:
+            continue
+        row = {
+            "scale": scale,
+            "scenario": scenario,
+            "2pc_ops": base["ops_total_avg_mean"],
+            "2pc_max_overhead_pct": base["max_overhead_pct_mean"],
+            "subset_ops": sub["ops_total_avg_mean"],
+            "subset_ops_pct": round(100 * sub["ops_total_avg_mean"] / base["ops_total_avg_mean"], 1),
+            "subset_install_ops_pct": round(
+                100 * sub["ops_install_avg_mean"] / base["ops_install_avg_mean"], 1
+            ),
+            "subset_max_overhead_pct": sub["max_overhead_pct_mean"],
+        }
+        if scale == "paper":
+            ref = PAPER_TABLE2[scenario]
+            row["paper_2pc_ops"] = ref["2pc_ops"]
+            row["paper_2pc_max_overhead_pct"] = ref["2pc_oh"]
+            row["paper_subset_ops"] = ref["subset_ops"]
+            row["paper_subset_ops_pct"] = round(100 * ref["subset_ops"] / ref["2pc_ops"], 1)
+            row["paper_subset_max_overhead_pct"] = ref["subset_oh"]
+        rows.append(row)
+    if rows:
+        path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", choices=("dev", "paper", "all"), default="all")
     parser.add_argument("--seeds", type=int, default=10)
+    parser.add_argument("--strategy", choices=("2pc", "subset", "all"), default="2pc")
+    parser.add_argument("--out-dir", default="results")
     args = parser.parse_args()
 
     scales: list[tuple[str, FatTreeTopology]] = []
@@ -118,37 +155,38 @@ def main() -> None:
         scales.append(("dev", build_dev_fattree()))
     if args.scale in ("paper", "all"):
         scales.append(("paper", build_paper_fattree()))
+    strategies = ("2pc", "subset") if args.strategy == "all" else (args.strategy,)
 
-    all_raw: list[dict] = []
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     all_summary: list[dict] = []
 
-    for scale_name, topo in scales:
-        raw, summary = run_scale(scale_name, topo, args.seeds)
-        all_raw.extend(raw)
+    for strategy in strategies:
+        raw: list[dict] = []
+        summary: list[dict] = []
+        for scale_name, topo in scales:
+            scale_raw, scale_summary = run_scale(scale_name, topo, args.seeds, strategy)
+            raw.extend(scale_raw)
+            summary.extend(scale_summary)
+        stem = "baseline_2pc" if strategy == "2pc" else strategy
+        with (out_dir / f"{stem}.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(raw[0].keys()))
+            writer.writeheader()
+            writer.writerows(raw)
+        with (out_dir / f"{stem}_summary.json").open("w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
         all_summary.extend(summary)
-
-    out_dir = Path("results")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    csv_path = out_dir / "baseline_2pc.csv"
-    with csv_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(all_raw[0].keys()))
-        writer.writeheader()
-        writer.writerows(all_raw)
-
-    json_path = out_dir / "baseline_2pc_summary.json"
-    with json_path.open("w", encoding="utf-8") as f:
-        json.dump(all_summary, f, indent=2)
+    write_table2(all_summary, out_dir / "table2_comparison.json")
 
     header = (
-        f"{'Scale':<7} {'Scenario':<8} {'Install(Sum)':>18} "
+        f"{'Scale':<7} {'Strategy':<8} {'Scenario':<8} {'Install(Sum)':>18} "
         f"{'Install(Avg)':>18} {'Total(Avg)':>18} {'Max OH (%)':>15}"
     )
     print(header)
     print("-" * len(header))
     for row in all_summary:
         print(
-            f"{row['scale']:<7} {row['scenario']:<8} "
+            f"{row['scale']:<7} {row['strategy']:<8} {row['scenario']:<8} "
             f"{row['ops_install_sum_mean']:>10.0f} ±{row['ops_install_sum_std']:<6.0f} "
             f"{row['ops_install_avg_mean']:>10.0f} ±{row['ops_install_avg_std']:<6.0f} "
             f"{row['ops_total_avg_mean']:>10.0f} ±{row['ops_total_avg_std']:<6.0f} "

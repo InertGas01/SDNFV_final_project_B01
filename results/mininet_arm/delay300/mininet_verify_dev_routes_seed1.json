@@ -1,0 +1,128 @@
+{
+  "scale": "dev",
+  "scenario": "routes",
+  "seed": 1,
+  "strategy": "2pc",
+  "cleanup": "delete",
+  "idle_timeout_sec": null,
+  "drain_sec": 2.0,
+  "poll_interval_sec": 0.1,
+  "c0_exact_match": true,
+  "all_exact_match": true,
+  "openflow_errors": 0,
+  "steps": [
+    {
+      "old_version": 1,
+      "new_version": 2,
+      "sim_ops_install": 1072,
+      "measured_ops_install": 1072,
+      "sim_ops_total": 1904,
+      "measured_ops_total": 1904,
+      "sim_max_overhead_pct": 100.0,
+      "measured_max_overhead_pct": 100.0,
+      "ops_exact_match": true,
+      "peak_exact_match": true,
+      "final_count_exact_match": true,
+      "messages": {
+        "ADD": 832,
+        "MODIFY": 240,
+        "DELETE": 832,
+        "ARM": 0,
+        "DELETE_BATCH": 0
+      },
+      "cleanup_messages": 832,
+      "old_rules_expired": true,
+      "openflow_errors": 0,
+      "polled_samples": 27,
+      "boundary_samples": 6,
+      "poll_timeouts": 0,
+      "t_start": 1797270742.3090656,
+      "t_end": 1797270744.9430277,
+      "duration_sec": 2.634,
+      "phase_sec": {
+        "phase1_internal": 0.261,
+        "phase2_ingress": 0.0937,
+        "phase2_retract": 2.018,
+        "phase3_cleanup": 0.2506
+      },
+      "extra_rule_seconds": 1938.89
+    },
+    {
+      "old_version": 2,
+      "new_version": 3,
+      "sim_ops_install": 1072,
+      "measured_ops_install": 1072,
+      "sim_ops_total": 1904,
+      "measured_ops_total": 1904,
+      "sim_max_overhead_pct": 98.2456,
+      "measured_max_overhead_pct": 98.2456,
+      "ops_exact_match": true,
+      "peak_exact_match": true,
+      "final_count_exact_match": true,
+      "messages": {
+        "ADD": 832,
+        "MODIFY": 240,
+        "DELETE": 832,
+        "ARM": 0,
+        "DELETE_BATCH": 0
+      },
+      "cleanup_messages": 832,
+      "old_rules_expired": true,
+      "openflow_errors": 0,
+      "polled_samples": 27,
+      "boundary_samples": 6,
+      "poll_timeouts": 0,
+      "t_start": 1797270745.028548,
+      "t_end": 1797270747.6544397,
+      "duration_sec": 2.6259,
+      "phase_sec": {
+        "phase1_internal": 0.2545,
+        "phase2_ingress": 0.0937,
+        "phase2_retract": 2.0163,
+        "phase3_cleanup": 0.2501
+      },
+      "extra_rule_seconds": 1929.57
+    }
+  ],
+  "consistency": {
+    "probe_pairs": {
+      "rerouted": 30,
+      "stable": 30
+    },
+    "packets_sent": 12991,
+    "packets_sent_during_updates": 6433,
+    "verdicts": {
+      "consistent": 12991
+    },
+    "verdicts_by_pair_kind": {
+      "rerouted": {
+        "consistent": 6492
+      },
+      "stable": {
+        "consistent": 6499
+      }
+    },
+    "verdicts_by_rate": {
+      "busy": {
+        "consistent": 12739
+      },
+      "sparse": {
+        "consistent": 252
+      }
+    },
+    "consistent_by_config": {
+      "C0": 3864,
+      "C1": 3317,
+      "C2": 5810
+    },
+    "not_captured": 0,
+    "consistent": true,
+    "violation_examples": [],
+    "busy_rate_pps": 100.0,
+    "sparse_pairs": 48,
+    "sparse_interval_sec": 2.0,
+    "link_delay_ms": 300.0,
+    "send_errors": 0,
+    "capture_drops": 0
+  }
+}

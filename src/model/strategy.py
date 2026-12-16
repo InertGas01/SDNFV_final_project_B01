@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from src.model.config import Config, build_config
 from src.model.update import (
+    IDLE_ARM_AT,
     UpdatePlan,
     apply_cleanup_mode,
     build_2pc_plan,
@@ -13,7 +14,7 @@ from src.topo.fattree import FatTreeTopology
 Routes = dict[tuple[str, str], list[str]]
 
 STRATEGIES = ("2pc", "subset", "naive")
-CLEANUP_MODES = ("delete", "batch", "idle")
+CLEANUP_MODES = ("delete", "batch", *IDLE_ARM_AT, "counter")
 
 
 def validate(strategy: str, cleanup: str) -> None:
@@ -64,7 +65,7 @@ def build_plan(
     if strategy == "naive":
         return build_naive_plan(old_cfg, new_cfg, seed=seed)
     builder = build_2pc_plan if strategy == "2pc" else build_subset_plan
-    plan = builder(old_cfg, new_cfg, step + 1, step + 2)
+    plan = builder(old_cfg, new_cfg, step + 1, step + 2, shadow_ingress=cleanup == "counter")
     return apply_cleanup_mode(plan, cleanup, idle_timeout)
 
 

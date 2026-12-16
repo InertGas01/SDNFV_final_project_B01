@@ -4,7 +4,9 @@ For every host pair, explore each behaviour a packet may see while the plan runs
  * inside a phase, switches apply their own FlowMods in order, but independently of
    each other, so a switch may be at any prefix of its ops;
  * a Barrier ends each phase, so later phases see earlier ones completed;
- * while in flight, a packet may see later phases, but only up to the next drain.
+ * while in flight, a packet may see later phases, but only up to the next drain that
+   outlasts it: a drain of f * D stops packets only if f >= lifetime, the longest time a
+   packet stays in the network as a fraction of D (by default any drain is long enough).
 
 A packet is consistent iff the exact rules it hits are those of the old configuration
 alone or of the new configuration alone.
@@ -54,8 +56,11 @@ def classify(hops: tuple, delivered: bool, allowed: set[tuple[tuple, bool]]) -> 
     return "mixed"
 
 
-def _expand(plan: UpdatePlan, old_cfg: Config):
-    """-> [(ops as (op_type, rule), drain)], with batches and expiries made explicit."""
+def _expand(plan: UpdatePlan, old_cfg: Config, lifetime: float = 0.0):
+    """-> [(ops as (op_type, rule), drain)], with batches and expiries made explicit.
+
+    drain is True only for drains long enough to empty the network (see the module doc).
+    """
     present: dict[str, set[Rule]] = {sw: set(rules) for sw, rules in old_cfg.items()}
     phases: list[tuple[list[tuple[str, Rule]], bool]] = []
     for phase in plan.phases:
@@ -77,8 +82,9 @@ def _expand(plan: UpdatePlan, old_cfg: Config):
         if phase.await_expiry:
             # An armed rule may expire at once (see apply_cleanup_mode).
             ops.extend(("DELETE", o.rule) for o in phase.ops if o.op_type == "ARM")
-        phases.append((ops, phase.drain))
-        if phase.drain:
+        drained = phase.drain > 0 and phase.drain >= lifetime
+        phases.append((ops, drained))
+        if drained:
             phases.append(([], False))  # packets entering now may live into the next phase
     return phases
 
@@ -88,6 +94,7 @@ def check_update(
     old_cfg: Config,
     new_cfg: Config,
     plan: UpdatePlan,
+    lifetime: float = 0.0,
 ) -> ConsistencyResult:
     neighbor = {sw: {port: n for n, port in ports.items()} for sw, ports in topo.ports.items()}
     mac_to_host = {m: h for h, m in topo.host_mac.items()}
@@ -101,7 +108,7 @@ def check_update(
         return out
 
     old_idx, new_idx = index(old_cfg), index(new_cfg)
-    phases = _expand(plan, old_cfg)
+    phases = _expand(plan, old_cfg, lifetime)
     n_phases = len(phases)
     ops_by_pair: dict[tuple[str, str], dict[str, dict[int, list]]] = {}
     for p, (ops, _) in enumerate(phases):
@@ -138,10 +145,10 @@ def check_update(
                 for p in range(n_phases):
                     prefixes = [dict(table)]
                     for kind, r in per_sw_ops.get(sw, {}).get(p, ()):
-                        if kind == "SET":
+                        if kind == "SET":  # ADD_ABOVE too: the new rule hides the old one
                             table[r.match_key()] = r
-                        else:
-                            table.pop(r.match_key(), None)
+                        elif table.get(r.match_key()) == r:  # deleting a hidden rule: no-op
+                            del table[r.match_key()]
                         prefixes.append(dict(table))
                     per_phase.append(prefixes)
                 states[sw] = per_phase

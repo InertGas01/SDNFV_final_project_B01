@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import heapq
 import json
 import random
 import socket
@@ -185,12 +186,14 @@ def analyse(
     steps: list[dict],
     margin: float = 0.2,
     max_examples: int = 5,
+    rates: dict[Pair, str] | None = None,
 ) -> dict:
     """Classify every probe against the configurations that could apply when it was sent.
 
     expected[i][pair] are the hops under config Ci; steps[i] holds t_start / t_end of the
-    update Ci -> C(i+1).
+    update Ci -> C(i+1). rates labels each pair's traffic class ("busy" when absent).
     """
+    rates = rates or {}
 
     def configs_at(t: float) -> set[int]:
         active = set()
@@ -203,6 +206,7 @@ def analyse(
 
     totals: Counter[str] = Counter()
     by_kind: dict[str, Counter[str]] = {}
+    by_rate: dict[str, Counter[str]] = {}
     by_config: Counter[str] = Counter()
     examples: list[dict] = []
     in_update = 0
@@ -226,6 +230,7 @@ def analyse(
             verdict = classify(hops, delivered, set(traces.values()))
             totals[verdict] += 1
             by_kind.setdefault(kinds[pair], Counter())[verdict] += 1
+            by_rate.setdefault(rates.get(pair, "busy"), Counter())[verdict] += 1
             if verdict == "consistent":
                 for i, trace in traces.items():
                     if trace == (hops, delivered):
@@ -235,6 +240,7 @@ def analyse(
                 examples.append(
                     {
                         "pair": list(pair),
+                        "rate": rates.get(pair, "busy"),
                         "seq": seq,
                         "verdict": verdict,
                         "sent_at": record.sent_at,
@@ -250,6 +256,7 @@ def analyse(
         "packets_sent_during_updates": in_update,
         "verdicts": dict(sorted(totals.items())),
         "verdicts_by_pair_kind": {k: dict(sorted(v.items())) for k, v in sorted(by_kind.items())},
+        "verdicts_by_rate": {k: dict(sorted(v.items())) for k, v in sorted(by_rate.items())},
         "consistent_by_config": dict(sorted(by_config.items())),
         "not_captured": not_captured,
         "consistent": bool(totals) and not violations and not not_captured,
@@ -261,31 +268,41 @@ def analyse(
 
 
 def send_main(argv: list[str]) -> None:
-    """argv: interval_sec, then pair_id:dst_ip ... ; runs until stdin closes."""
-    interval = float(argv[0])
-    targets = [(int(p), ip) for p, ip in (a.split(":") for a in argv[1:])]
+    """argv: pair_id:dst_ip:interval_sec ... ; runs until stdin closes.
+
+    Every target has its own interval and starts at a random offset within it, so sparse
+    pairs are not all in flight at the same moments.
+    """
+    targets = [(int(p), ip, float(iv)) for p, ip, iv in (a.split(":") for a in argv)]
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     # Bound and never read, so incoming probes do not trigger ICMP port-unreachable.
     sock.bind(("", UDP_PORT))
     stop = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
-    seq = 0
+    start = time.time()
+    rng = random.Random()
+    queue = [(start + rng.uniform(0, iv), i) for i, (_, _, iv) in enumerate(targets)]
+    heapq.heapify(queue)
+    seq = [0] * len(targets)
     failed = 0
-    next_at = time.time()
     while not stop.is_set():
-        for pair_id, ip in targets:
-            try:
-                sock.sendto(PAYLOAD.pack(MAGIC, pair_id, seq, time.time()), (ip, UDP_PORT))
-            except OSError:
-                failed += 1
-        seq += 1
-        next_at += interval
-        delay = next_at - time.time()
+        if not queue:  # receiver only: keep the port bound until told to stop
+            stop.wait()
+            break
+        due, i = queue[0]
+        delay = due - time.time()
         if delay > 0:
-            time.sleep(delay)
-        else:
-            next_at = time.time()
-    print(json.dumps({"sent": {str(p): seq for p, _ in targets}, "send_errors": failed}))
+            stop.wait(min(delay, 0.05))
+            continue
+        pair_id, ip, interval = targets[i]
+        try:
+            sock.sendto(PAYLOAD.pack(MAGIC, pair_id, seq[i], time.time()), (ip, UDP_PORT))
+        except OSError:
+            failed += 1
+        seq[i] += 1
+        # Fall behind gracefully instead of bursting to catch up.
+        heapq.heapreplace(queue, (max(due + interval, time.time()), i))
+    print(json.dumps({"sent": {str(t[0]): n for t, n in zip(targets, seq)}, "send_errors": failed}))
 
 
 if __name__ == "__main__":

@@ -23,10 +23,13 @@ class FatTreeTopology:
     ports: dict[str, dict[str, int]]
     port_types: dict[str, dict[int, str]]
 
-    def to_mininet_topo(self):
+    def to_mininet_topo(self, link_delay_ms: float = 0.0):
+        """link_delay_ms: one-way netem delay on every switch-to-switch link."""
+        from mininet.link import TCLink
         from mininet.topo import Topo
 
         ft = self
+        delayed = {"cls": TCLink, "delay": f"{link_delay_ms:g}ms"} if link_delay_ms > 0 else {}
 
         class GeneratedFatTreeTopo(Topo):
             def build(self):
@@ -42,7 +45,8 @@ class FatTreeTopology:
                     seen.add(key)
                     p1 = ft.ports[u][v] if u in ft.ports else None
                     p2 = ft.ports[v][u] if v in ft.ports else None
-                    self.addLink(u, v, port1=p1, port2=p2)
+                    opts = delayed if p1 is not None and p2 is not None else {}
+                    self.addLink(u, v, port1=p1, port2=p2, **opts)
 
         return GeneratedFatTreeTopo()
 

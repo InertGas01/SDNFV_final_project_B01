@@ -15,8 +15,14 @@ COMBOS = (
     ("2pc", "delete"),
     ("2pc", "batch"),
     ("2pc", "idle"),
+    ("2pc", "idle_half"),
+    ("2pc", "idle_ingress"),
+    ("2pc", "counter"),
     ("subset", "delete"),
     ("subset", "idle"),
+    ("subset", "idle_half"),
+    ("subset", "idle_ingress"),
+    ("subset", "counter"),
     ("naive", "delete"),
 )
 
@@ -26,6 +32,10 @@ def main() -> None:
     parser.add_argument("--scale", choices=("dev", "paper"), default="dev")
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--out-dir", default="results")
+    parser.add_argument(
+        "--lifetime", type=float, default=0.0,
+        help="longest packet lifetime as a fraction of the drain D (0: any drain suffices)",
+    )
     args = parser.parse_args()
     topo = build_paper_fattree() if args.scale == "paper" else build_dev_fattree()
 
@@ -39,7 +49,9 @@ def main() -> None:
                 configs = build_configs(topo, seq, strategy)
                 for step in range(len(configs) - 1):
                     plan = build_plan(configs, step, strategy, cleanup, seed=seed)
-                    res = check_update(topo, configs[step], configs[step + 1], plan)
+                    res = check_update(
+                        topo, configs[step], configs[step + 1], plan, lifetime=args.lifetime
+                    )
                     pairs += res.pairs_checked
                     traces += res.traces_checked
                     kinds.update(v.kind for v in res.violations)
@@ -49,6 +61,7 @@ def main() -> None:
                 "strategy": strategy,
                 "cleanup": cleanup,
                 "seeds": args.seeds,
+                "lifetime": args.lifetime,
                 "pair_updates_checked": pairs,
                 "traces_checked": traces,
                 "violations": dict(sorted(kinds.items())),
@@ -56,14 +69,15 @@ def main() -> None:
             }
             rows.append(row)
             print(
-                f"{scenario:<7} {strategy:<7} {cleanup:<7} pairs={pairs:<8} traces={traces:<8} "
+                f"{scenario:<7} {strategy:<7} {cleanup:<12} pairs={pairs:<8} traces={traces:<8} "
                 f"violations={dict(kinds) or 0}",
                 flush=True,
             )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"consistency_model_{args.scale}.json"
+    suffix = f"_lifetime{args.lifetime:g}" if args.lifetime else ""
+    out = out_dir / f"consistency_model_{args.scale}{suffix}.json"
     out.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
 

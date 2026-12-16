@@ -28,6 +28,8 @@
 │   └── exp/
 │       ├── run_experiment.py   # 一個指令跑完 控制器 + Mininet + 探測
 │       ├── run_matrix.sh       # dev-scale 完整實驗矩陣
+│       ├── run_arm_timing.sh   # Soft Timeout 設定時機實驗（§4.3）
+│       ├── run_counter.sh      # 計數器清理實驗（§4.4）
 │       ├── run_mininet.py      # Mininet 拓撲啟動與探測流程
 │       ├── probe.py            # UDP 探測封包、逐跳擷取與一致性判定
 │       └── summarize.py        # 彙整 Mininet 結果
@@ -112,11 +114,14 @@ PYTHONPATH=. python3 -m src.exp.run_experiment --scenario routes --seed 0 --stra
 | 參數 | 說明 |
 |---|---|
 | `--strategy` | `2pc`、`subset`、`naive`（無版本、直接覆寫，作為反例對照組） |
-| `--cleanup` | `delete`（逐條刪除）、`batch`（每台交換機每個舊 VLAN 一則刪除，僅 2PC）、`idle`（Soft Timeout） |
-| `--idle-timeout` / `--drain` | Soft Timeout 秒數 / 排空秒數，預設皆為 2 |
+| `--cleanup` | `delete`（逐條刪除）、`batch`（每台交換機每個舊 VLAN 一則刪除，僅 2PC）、`idle` / `idle_half` / `idle_ingress`（Soft Timeout，分別在 ingress 切換後 D、D/2、0 秒設定，見 §3.3）、`counter`（依規則計數器逐 pair 刪除，最多等 D，見 §3.5） |
+| `--idle-timeout` / `--drain` | Soft Timeout 秒數 T / 排空秒數 D，預設皆為 2 |
 | `--poll-interval` | 流表輪詢間隔，預設 0.1 秒，0 為關閉 |
 | `--probe-pairs` / `--probe-rate` | 探測的 host pair 數與每對每秒封包數，預設 12 / 100 |
 | `--switch-gap` | 交換機之間的延遲，用來放大 naive 的 race window |
+| `--sparse-pairs` / `--sparse-interval` | 額外的稀疏探測 pair 數與送封包間隔（預設 0 / 2 秒）；間隔大於 T 時，規則在兩個封包之間會閒置超過 T |
+| `--link-delay-ms` | 每條交換機之間鏈路的單向延遲（netem），用來拉長封包在網路中的時間 |
+| `--counter-guard` / `--counter-settle` / `--counter-poll` | `counter` 專用：舊 egress 計數追上舊 ingress 後再等多久才刪除（預設 0.5 秒）、ingress 切換後多久內不採信計數（預設 0）、讀取計數器的間隔（預設 0.1 秒） |
 
 ### 完整矩陣（dev-scale，54 次實驗，約 20 分鐘）
 
@@ -182,11 +187,21 @@ PYTHONPATH=. python3 -m src.exp.run_mininet --scale dev --scenario routes --seed
 
 * `MODIFY` 不會更新 timeout，所以必須重新 `ADD`，**每條規則仍需一則訊息**，與逐條刪除相同。
 * OVS 2.17 實測：規則被取代時會沿用原本的 last-used 時間，因此 timeout 是**從最後一個封包起算，不是從設定起算**；已閒置超過 T 的規則會立刻過期。所以不能用 timeout 取代 drain，否則封包可能在途中失去規則。
+* 設定時機（ingress 切換完成後多久送出 ARM）：`idle` 為 D（預設），`idle_half` 為 D/2，`idle_ingress` 為 0。提早設定時，閒置超過 T 的舊規則（稀疏的 pair）會在下一次 OVS 過期檢查（約每秒一次）時消失，途中的舊版封包因此被丟棄；仍有流量（封包間隔 < T）的 pair 不受影響。模型層以 `check_update(..., lifetime=L/D)` 表示封包最長存活時間 L：`idle_half` 等同於 D/2 的 drain，`idle_ingress` 等同於沒有 drain。實測見 §4.3。
 * `batch` 以 VLAN 而非 cookie 比對：實測 OVS 的 `MODIFY` 不會改寫 cookie，以舊 cookie 刪除會誤刪仍在使用的 ingress 規則。Subset 中不變的 pair 仍使用舊 VLAN，故不支援 batch。
 
 ### 3.4 Subset
 
 比較新舊路徑，只對新增、移除、改變的 pair 換版本；不變的 pair 保留原本的 VLAN 版本，完全不送訊息。純新增時只安裝規則，Overhead 為 0。
+
+### 3.5 計數器清理（`--cleanup counter`）
+
+論文只說「等在途封包處理完」（§2），沒有說怎麼知道。2PC 下每個舊版本封包都會先經過一條舊 ingress 規則（打上舊 VLAN），再經過一條舊 egress 規則（拆掉 VLAN 送到 host），兩條都在 edge switch 上。ingress 切換後不會再有新的舊版本封包，所以當某 pair 的「舊 egress 計數 ≥ 舊 ingress 計數」時，它的舊版本封包都已離開網路，可以立刻刪除該 pair 的舊規則，不必等滿 D。
+
+* **舊 ingress 的計數要能分開**：原本用 `MODIFY` 原地改 ingress，同一個計數器會混到新舊封包。`counter` 改用 `ADD_ABOVE`：在較高 priority 加入新 ingress 規則，舊規則被遮住、計數停止，清理時再刪除。代價是每條被換版本的 ingress 多一則 `DELETE`（dev routes 2PC：1904 → 2128 則，+12%），edge switch 上的舊 ingress 也多留一段時間。
+* **逐 pair 釋放**：控制器每 0.1 秒對相關 edge switch 送 `OFPFlowStatsRequest`，哪個 pair 平衡就先刪哪個 pair；沒有流量的 pair（0 = 0）在第一次讀取後就刪除。
+* **退路**：遺失的封包永遠不會到 egress，計數不會平衡；ingress 已被 retract 的 pair（hosts 情境）沒有凍結的計數可比。這些 pair 等滿 D 才刪，所以最壞情況與 `delete` 相同。模型層也把它當成長度 D 的 drain 檢查（`test_counter_worst_case_is_the_drain`）。
+* **OVS 的計數誤差**：實測（OVS 2.17 userspace datapath）每次更新約有 1–3% 的 pair，在釋放時舊 egress 比舊 ingress 多 1 個封包；下一次更新時同一批 pair 則是舊 ingress 比舊 egress 多 1、永遠不平衡。我們推測（未查證 OVS 原始碼）原因是：ingress 切換會讓 OVS revalidator 重新翻譯 datapath 中快取的 flow，該 flow 自上次回報後處理的封包，計數會記到**新的** ingress 規則上，但這些封包實際上帶的是舊版本。結果：(1) 這次更新的舊 ingress 少算幾個封包（不安全的方向：可能在最後幾個舊封包還在途中時就判定平衡）；(2) 下次更新時，這條規則變成舊規則，多算的封包永遠不會出現在 egress，該 pair 只能等 D。這些漏算的封包最多比最後一個有計到的封包晚一個 revalidator 週期（`other_config:max-revalidator`，預設 500 ms）進入網路，且走同一條路徑，所以 `--counter-guard` 預設在 egress 第一次追上 ingress 後再等 0.5 秒。
 
 ---
 
@@ -232,3 +247,52 @@ Ops = install + modify + delete，取兩次更新的平均（論文未說明定�
 * naive 的 Peak 在單一 phase 內瞬間出現，不一定會被取樣到，因此不列入交叉驗證。
 * 模型層檢查：2PC / Subset 在 dev 10 seeds、paper 1 seed 皆無違規，naive 皆被抓出（`results/consistency_model_*.json`）。
 * 尚未執行：paper-scale 的 Mininet 實驗。
+
+### 4.3 Mininet：Soft Timeout 設定時機（dev-scale routes、2PC，每組 5 seeds）
+
+`bash src/exp/run_arm_timing.sh` 執行，`python3 -m src.exp.summarize --in-dir results/mininet_arm --out results/mininet_arm_summary.csv` 彙整。T = 1 秒，D = 2 秒（另註明者除外）。每次實驗探測 12 個繁忙 pair（100 pkt/s）與 48 個稀疏 pair（每 2 秒 1 個封包，間隔大於 T），並在交換機之間的鏈路加上延遲；最長路徑經過 4 條這類鏈路，300 ms 時封包最長約在網路中停留 1.2 秒。
+
+| 清理方式 | 舊規則設定 / 刪除時間點 | 鏈路延遲 | 一致性通過 | 繁忙 pair 違規 | 稀疏 pair 違規 | 額外規則 × 秒 |
+|---|---|---|---|---|---|---|
+| delete | D = 2 s | 0 / 100 / 300 ms | 15/15 | 0 | 0 | 1923–1928 |
+| idle | D = 2 s | 0 / 100 / 300 ms | 15/15 | 0 | 0 | 1930–1933 |
+| idle_half | D/2 = 1 s | 0 / 100 / 300 ms | 15/15 | 0 | 0 | 1109–1166 |
+| idle_ingress | 0 s | 0 ms | 5/5 | 0 / 45,312 | 0 / 901 | 380 |
+| idle_ingress | 0 s | 100 ms | 0/5 | 0 / 52,947 | 35 / 1,047 | 407 |
+| idle_ingress | 0 s | 300 ms | 0/5 | 0 / 64,802 | 183 / 1,305 | 423 |
+| idle_half（D = 1 s） | 0.5 s | 300 ms | 0/5 | 0 / 63,634 | 90 / 1,264 | 807 |
+| delete（對照） | D = 1 s | 300 ms | 5/5 | 0 | 0 | 1110 |
+| delete（對照） | D = 0.5 s | 300 ms | 0/5 | 4,190 / 45,578 | 93 / 911 | 705 |
+| delete（對照） | D = 0 | 100 ms | 0/5 | 1,681 / 34,754 | 30 / 699 | 297 |
+| delete（對照） | D = 0 | 300 ms | 0/5 | 8,675 / 39,607 | 164 / 793 | 295 |
+
+* 所有違規皆為 truncated：封包在 ingress 切換前以舊版本送出，途中舊規則已過期而被丟棄。
+* **繁忙 pair 從未違規**：舊規則從最後一個封包起算 T 才過期，在途封包會一直刷新它。**稀疏 pair 的違規數與「同一時間點直接刪除」幾乎相同**（35 vs 30、183 vs 164、90 vs 93）。也就是說，提早設定 timeout 只保護封包間隔小於 T 的 flow，不保護其他 flow。
+* `idle_ingress` 在 0 ms 延遲下沒有違規，是因為封包在網路中只停留毫秒等級的時間，碰上過期的機率極低，並不代表安全；只要延遲達到 100 ms，5 次實驗全部違規。
+* `idle_half`（D = 2 s）在 300 ms 下沒有觀察到違規：封包最長存活 1.2 s，只比 1 s 多 0.2 s。D = 1 s 的 `delete` 也沒有違規，兩者一致。把設定點移到 0.5 s（D = 1 s）後就出現違規。結論：設定在 D/2 等同於 drain 只有 D/2，是否安全取決於 D/2 是否大於封包最長存活時間。
+* 額外規則 × 秒：`idle_ingress` 約為 delete（D = 2 s）的 1/5，`idle_half` 約 3/5。設定後，閒置的舊規則會在約 1 秒內過期；繁忙 pair 的舊規則則在最後一個舊封包後再停留 T。
+* 模型層（`results/consistency_model_dev*.json`，dev 10 seeds）：`lifetime` = 0（任何 drain 都夠長）時，`idle_half` 一致、`idle_ingress` 全部被抓出；`lifetime` = 0.6（D/2 < L < D）時，`idle_half` 也被抓出，`idle` 與 `delete` 仍一致。
+
+### 4.4 Mininet：計數器清理（dev-scale routes、2PC，每組 5 seeds）
+
+`bash src/exp/run_counter.sh` 執行，`python3 -m src.exp.summarize --in-dir results/mininet_counter --out results/mininet_counter_summary.csv` 彙整。流量與 §4.3 相同（12 個繁忙 + 48 個稀疏 pair），D = 2 秒為上限。三種變體：`trust`（讀到舊 egress ≥ 舊 ingress 就刪）、`guarded`（再等 0.5 秒，預設）、`settle`（對照組：切換後 1 秒內不採信計數）。基準取自 §4.3。
+
+| 清理方式 | 鏈路延遲 | 一致性通過 | 繁忙 pair 違規 | 稀疏 pair 違規 | 釋放時間 中位數 / 最大（s） | 退回 D 的 pair / 次更新 | 額外規則 × 秒 |
+|---|---|---|---|---|---|---|---|
+| delete（D = 2 s） | 0 / 100 / 300 ms | 15/15 | 0 | 0 | 2.0 | — | 1923–1928 |
+| idle_ingress | 0 / 100 / 300 ms | 5/15 | 0 | 0 / 35 / 183 | — | — | 380–423 |
+| counter `trust` | 0 ms | 5/5 | 0 / 43,887 | 0 / 877 | 0.30 / 0.45 | 1.1 | 505 |
+| counter `trust` | 100 ms | 5/5 | 0 / 46,919 | 0 / 941 | 0.31 / 0.52 | 1.2 | 535 |
+| counter `trust` | 300 ms | **4/5** | 0 / 57,287 | **1** / 1,153 | 0.31 / 1.38 | 1.3 | 582 |
+| counter `guarded` | 0 ms | 5/5 | 0 / 47,865 | 0 / 959 | 0.87 / 1.07 | 1.6 | 1106 |
+| counter `guarded` | 100 ms | 5/5 | 0 / 51,045 | 0 / 1,019 | 0.86 / 1.18 | 1.7 | 1105 |
+| counter `guarded` | 300 ms | 5/5 | 0 / 60,234 | 0 / 1,204 | 0.91 / 1.86 | 1.9 | 1222 |
+| counter `settle` | 0 / 100 / 300 ms | 15/15 | 0 | 0 | 1.22–1.24 / 1.37–1.44 | 0.8–1.6 | 1457–1482 |
+
+釋放時間為 ingress 切換完成後，各 pair 被刪除的時間（每次更新的中位數 / 最大值，取平均）。三種變體的 Ops 皆為 2128（delete 為 1904），Max Overhead 皆為 99.1%，與 delete 相同（瓶頸在 aggregation switch，不在多留的 ingress 規則）。
+
+* **計數器可以取代固定的 D**：`guarded` 在 0–300 ms 延遲下都沒有違規（15/15），額外規則 × 秒約為 delete 的 57–64%。沒有流量的 pair 約在 0.6–0.9 秒時刪除；繁忙 pair 在最後一個舊封包離開後約 0.5 秒刪除，所以延遲越大，最大釋放時間越長（300 ms 時為 1.86 秒，接近 D）。
+* **與 Soft Timeout 不同，稀疏 pair 也受到保護**：`idle_ingress` 在 100 / 300 ms 下有 35 / 183 個稀疏 pair 封包違規；計數器會等在途的稀疏封包到達 egress 才刪除。
+* **`trust` 的唯一違規就是 §3.5 預測的情況**：一個稀疏 pair 的封包在第二次更新的 ingress 切換期間（barrier 完成前 0.08 秒）送出並打上舊版本，但沒有被記在舊 ingress 上；控制器在切換後的前幾次讀取（約 0.1–0.3 秒）就讀到「舊 egress = 舊 ingress」並刪除，封包在 300 ms 的鏈路上，到下一台交換機時舊規則已不在。0 / 100 ms 時封包很快離開，因此沒有觀察到違規。
+* **少算的現象每次都出現**：第一次更新約 4–6 個 pair（共 224 個）在釋放時舊 egress 比舊 ingress 多 1（所有變體、所有延遲都有）；第二次更新約 2–3 個 pair 的舊 ingress 多 1、永遠不平衡，只能退回 D（表中「退回 D 的 pair」大多是這些）。45 次實驗中，舊 ingress 的計數在第一次讀取後**從未再增加**，表示計數延遲不是問題，問題在切換當下的計數歸屬。因此 `settle`（晚 1 秒才讀）只會讓舊規則多留，對這個誤差沒有幫助。
+* 尚未量測：調小 OVS 的 `max-revalidator` 是否能縮短 guard；hosts / both 情境（被移除的 pair 只能等 D）；Subset 搭配計數器。

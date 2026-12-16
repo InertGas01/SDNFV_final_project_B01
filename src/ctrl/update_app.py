@@ -20,7 +20,7 @@ from os_ken.ofproto import ofproto_v1_3
 from src.model.config import Config, Rule
 from src.model.scenarios import generate_scenario_routes
 from src.model.strategy import build_configs, build_plan, run_tag, validate
-from src.model.update import UpdatePlan
+from src.model.update import FlowOp, Phase, UpdatePlan
 from src.sim.metrics import simulate_update
 from src.topo.fattree import build_dev_fattree, build_paper_fattree
 
@@ -32,6 +32,15 @@ class FlowCountQuery:
         self.pending = xids  # (dpid, xid) -> dpid
         self.started = started
         self.counts: dict[int, int] = {}
+        self.done = hub.Event()
+
+
+class FlowStatsQuery:
+    """One per-rule packet-count query to some switches (multipart replies)."""
+
+    def __init__(self, xids: dict[tuple[int, int], int]):
+        self.pending = xids  # (dpid, xid) -> dpid
+        self.stats: list[tuple[int, object]] = []  # (dpid, OFPFlowStats)
         self.done = hub.Event()
 
 
@@ -52,6 +61,12 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
         validate(self.strategy, self.cleanup)
         self.idle_timeout = int(os.environ.get("SDN_IDLE_TIMEOUT", "2"))
         self.poll_interval = float(os.environ.get("SDN_POLL_INTERVAL", "0.1"))
+        # Counter cleanup: act on no counter read earlier than this after the ingress flip.
+        self.counter_settle = float(os.environ.get("SDN_COUNTER_SETTLE_SEC", "0"))
+        self.counter_poll = float(os.environ.get("SDN_COUNTER_POLL_SEC", "0.1"))
+        # Release a pair this long after its old egress count reached its old ingress count
+        # (one OVS revalidator period, other_config:max-revalidator; see _release_by_counters).
+        self.counter_guard = float(os.environ.get("SDN_COUNTER_GUARD_SEC", "0.5"))
         # Pause between switches; only meaningful to widen the naive update's race window.
         self.switch_gap = float(os.environ.get("SDN_SWITCH_GAP_SEC", "0"))
         self.results_dir = Path(os.environ.get("SDN_RESULTS_DIR", "results"))
@@ -70,6 +85,10 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
         self.barrier_event = hub.Event()
 
         self.queries: list[FlowCountQuery] = []
+        self.stats_queries: list[FlowStatsQuery] = []
+        # Priority of each installed rule; ADD_ABOVE stacks rules with the same match.
+        self.rule_priority: dict[Rule, int] = {}
+        self.top_priority: dict[tuple, int] = {}
         self.of_errors = 0
         self.polling = False
         self.samples: list[dict] = []
@@ -132,6 +151,19 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                     query.done.set()
                 return
 
+    @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
+    def flow_stats_reply_handler(self, ev):
+        msg = ev.msg
+        key = (msg.datapath.id, msg.xid)
+        for query in self.stats_queries:
+            if key in query.pending:
+                query.stats.extend((key[0], st) for st in msg.body)
+                if not msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
+                    del query.pending[key]
+                    if not query.pending:
+                        query.done.set()
+                return
+
     @set_ev_cls(ofp_event.EventOFPErrorMsg, [CONFIG_DISPATCHER, MAIN_DISPATCHER])
     def error_handler(self, ev):
         self.of_errors += 1
@@ -172,8 +204,19 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
         ofproto = datapath.ofproto
         parser = datapath.ofproto_parser
         match = self._build_match(datapath, rule)
+        key = (rule.switch, rule.match_key())
+        top = self.top_priority.get(key, self.FLOW_PRIORITY)
+        if op_type == "ADD_ABOVE":
+            priority = top + 1
+        elif op_type == "DELETE":
+            priority = self.rule_priority.pop(rule, top)
+        else:
+            priority = top
+        if op_type in ("ADD", "ARM", "MODIFY", "ADD_ABOVE"):
+            self.rule_priority[rule] = priority
+            self.top_priority[key] = priority
 
-        if op_type in ("ADD", "ARM"):
+        if op_type in ("ADD", "ARM", "ADD_ABOVE"):
             # ADD with an identical match and priority replaces the rule. MODIFY could not
             # be used to arm it: OpenFlow MODIFY leaves existing timeouts unchanged.
             mod = parser.OFPFlowMod(
@@ -182,7 +225,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                 command=ofproto.OFPFC_ADD,
                 cookie=rule.cookie,
                 idle_timeout=idle_timeout,
-                priority=self.FLOW_PRIORITY,
+                priority=priority,
                 match=match,
                 instructions=self._build_instructions(datapath, rule),
             )
@@ -193,7 +236,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                 command=ofproto.OFPFC_MODIFY_STRICT,
                 cookie=rule.cookie,
                 cookie_mask=0,
-                priority=self.FLOW_PRIORITY,
+                priority=priority,
                 match=match,
                 instructions=self._build_instructions(datapath, rule),
             )
@@ -204,7 +247,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                 command=ofproto.OFPFC_DELETE_STRICT,
                 out_port=ofproto.OFPP_ANY,
                 out_group=ofproto.OFPG_ANY,
-                priority=self.FLOW_PRIORITY,
+                priority=priority,
                 match=match,
             )
         elif op_type == "DELETE_BATCH":
@@ -299,6 +342,139 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
             hub.sleep(max(self.poll_interval, 0.05))
         return False
 
+    def _query_packet_counts(self, switches: set[str], timeout: float = 5.0) -> dict[tuple, int]:
+        """-> {(switch, match_key, priority): packet_count} of every rule on the switches."""
+        query = FlowStatsQuery({})
+        self.stats_queries.append(query)
+        requests = []
+        for sw in switches:
+            dp = self.datapaths[self.sw_to_dpid[sw]]
+            ofproto, parser = dp.ofproto, dp.ofproto_parser
+            req = parser.OFPFlowStatsRequest(
+                dp, 0, 0, ofproto.OFPP_ANY, ofproto.OFPG_ANY, 0, 0, parser.OFPMatch()
+            )
+            dp.set_xid(req)
+            query.pending[(dp.id, req.xid)] = dp.id
+            requests.append((dp, req))
+        try:
+            for dp, req in requests:
+                dp.send_msg(req)
+            if not query.done.wait(timeout=timeout):
+                raise TimeoutError("Flow stats timeout")
+        finally:
+            self.stats_queries.remove(query)
+        counts = {}
+        for dpid, st in query.stats:
+            m = st.match
+            vid = m.get("vlan_vid", 0)
+            vlan = vid & 0x0FFF if vid & 0x1000 else None
+            mk = (m.get("in_port"), m.get("eth_src"), m.get("eth_dst"), vlan)
+            counts[(self.dpid_to_sw[dpid], mk, st.priority)] = st.packet_count
+        return counts
+
+    def _release_by_counters(self, phase: Phase, t_flip: float, fallback_at: float) -> dict:
+        """Send each pair's cleanup ops once its old version is quiescent.
+
+        Every old-version packet of a pair passed its old ingress rule (stamped) and, unless
+        lost, its old egress rule (untagged and delivered). The old ingress rule is shadowed
+        since the flip, so its count is final once OVS has credited the last datapath stats;
+        egress counts can only lag behind. Hence egress >= ingress, read after the settle
+        time, means no old packet of the pair is left in the network.
+
+        Except for one OVS effect: when the flip makes a revalidator re-translate a cached
+        datapath flow, the packets that flow handled since its last stats push are credited
+        to the rules of the new translation. So the last few old packets of a busy pair count
+        for its new ingress rule, never for the old one. They entered at most one revalidator
+        period after the last counted one and follow it on the same path, so they are out one
+        such period after the egress count reached the ingress count: the guard.
+        """
+        groups: dict[tuple[str, str], list[FlowOp]] = {}
+        for op in phase.ops:
+            groups.setdefault((op.rule.eth_src, op.rule.eth_dst), []).append(op)
+
+        def watch_keys(ops: list[FlowOp]):
+            ing = [o.rule for o in ops if o.rule.role == "ingress" and o.op_type == "DELETE"]
+            egr = [o.rule for o in ops if o.rule.role == "egress" and o.op_type == "DELETE"]
+            if len(ing) != 1 or len(egr) != 1:
+                return None  # e.g. its ingress was retracted: no frozen count to compare
+            return tuple(
+                (r.switch, r.match_key(), self.rule_priority.get(r, self.FLOW_PRIORITY))
+                for r in (ing[0], egr[0])
+            )
+
+        watched = {pair: k for pair, ops in groups.items() if (k := watch_keys(ops))}
+        released: dict[tuple[str, str], tuple[float, str]] = {}
+
+        def release(pair, how: str) -> None:
+            for op in groups[pair]:
+                self._send_rule_op(op.op_type, op.rule, op.idle_timeout)
+            released[pair] = (time.time() - t_flip, how)
+
+        polls = missing = 0
+        excess: dict[int, int] = {}  # old egress - old ingress packets at release
+        last: dict[tuple[str, str], tuple[int | None, int | None]] = {}
+        # Each new egress count with the first reply that showed it: the packet that brought
+        # the count there had left before that reply.
+        egress_seen: dict[tuple[str, str], list[tuple[float, int]]] = {}
+        first_ingress: dict[tuple[str, str], int] = {}
+        ingress_moved: set[tuple[str, str]] = set()
+        settle_at = t_flip + self.counter_settle
+        while len(released) < len(watched) and time.time() < fallback_at:
+            begin = time.time()
+            pending = [p for p in watched if p not in released]
+            counts = self._query_packet_counts({k[0] for p in pending for k in watched[p]})
+            now = time.time()
+            polls += 1
+            for pair in pending:
+                ing, egr = (counts.get(k) for k in watched[pair])
+                last[pair] = (ing, egr)
+                if ing is None or egr is None:
+                    missing += 1
+                    continue
+                if first_ingress.setdefault(pair, ing) != ing:
+                    ingress_moved.add(pair)
+                seen = egress_seen.setdefault(pair, [])
+                if not seen or seen[-1][1] != egr:
+                    seen.append((now, egr))
+                if now < settle_at or egr < ing:
+                    continue
+                reached = next(t for t, e in seen if e >= ing)
+                if now - reached >= self.counter_guard:
+                    excess[egr - ing] = excess.get(egr - ing, 0) + 1
+                    release(pair, "counters")
+            hub.sleep(max(0.0, self.counter_poll - (time.time() - begin)))
+        if len(released) < len(groups):
+            hub.sleep(max(0.0, fallback_at - time.time()))
+        for pair in groups:
+            if pair not in released:
+                release(pair, "fallback")
+
+        delays = sorted(t for t, how in released.values() if how == "counters")
+        return {
+            "pairs": len(groups),
+            "watched_pairs": len(watched),
+            "released_by_counters": len(delays),
+            "released_by_fallback": len(groups) - len(delays),
+            "release_after_flip_sec": {
+                "min": round(delays[0], 3),
+                "median": round(delays[len(delays) // 2], 3),
+                "max": round(delays[-1], 3),
+            } if delays else None,
+            "settle_sec": self.counter_settle,
+            "guard_sec": self.counter_guard,
+            "polls": polls,
+            "missing_counts": missing,
+            # old ingress counts that still changed after the first read (stale at the flip)
+            "ingress_changed_after_first_read": len(ingress_moved),
+            "excess_at_release": {str(k): v for k, v in sorted(excess.items())},
+            "released_with_traffic": sum(1 for p in released if last.get(p, (0, 0))[0]),
+            # (old ingress, old egress) packets at the last read, for pairs that fell back
+            "unbalanced": [
+                [*pair, *last[pair]] for pair in groups
+                if released[pair][1] == "fallback" and pair in last
+            ][:20],
+        }
+
     def _install_initial_config(self, cfg: Config) -> dict[str, int]:
         for sw in self.topo.switches:
             for rule in cfg.get(sw, frozenset()):
@@ -319,7 +495,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
         first_sample = len(self.samples)
         errors_before, timeouts_before = self.of_errors, self.poll_timeouts
         boundary_samples = 0
-        sent = {"ADD": 0, "MODIFY": 0, "DELETE": 0, "ARM": 0, "DELETE_BATCH": 0}
+        sent = {"ADD": 0, "ADD_ABOVE": 0, "MODIFY": 0, "DELETE": 0, "ARM": 0, "DELETE_BATCH": 0}
 
         def sample_boundary(phase: str) -> dict[str, int]:
             nonlocal boundary_samples
@@ -335,11 +511,22 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
         poller = hub.spawn(self._poll_loop) if self.polling else None
         expired = True
         phase_times: dict[str, float] = {}
+        t_flip = fallback_at = 0.0
+        counter_report = None
 
         try:
-            for phase in plan.phases:
+            for i, phase in enumerate(plan.phases):
                 self.phase_label = phase.name
                 phase_begin = time.time()
+                if phase.release_by_counters:
+                    counter_report = self._release_by_counters(phase, t_flip, fallback_at)
+                    for op in phase.ops:
+                        sent[op.op_type] += 1
+                    if phase.barrier:
+                        self._barrier_all()
+                    sample_boundary(phase.name)
+                    phase_times[phase.name] = round(time.time() - phase_begin, 4)
+                    continue
                 prev_switch = None
                 for op in phase.ops:
                     if self.switch_gap and prev_switch not in (None, op.rule.switch):
@@ -349,9 +536,15 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                     sent[op.op_type] += 1
                 if phase.barrier:
                     self._barrier_all()
+                if phase.name == "phase2_ingress":
+                    t_flip = time.time()
                 counts = sample_boundary(phase.name)
-                if phase.drain and self.drain_sec > 0:
-                    hub.sleep(self.drain_sec)
+                wait = self.drain_sec * phase.drain if self.drain_sec > 0 else 0.0
+                nxt = plan.phases[i + 1] if i + 1 < len(plan.phases) else None
+                if nxt is not None and nxt.release_by_counters:
+                    fallback_at = time.time() + wait  # the next phase waits, pair by pair
+                elif wait > 0:
+                    hub.sleep(wait)
                 if phase.await_expiry:
                     expired = self._wait_for_expiry(expected_final)
                 phase_times[phase.name] = round(time.time() - phase_begin, 4)
@@ -386,7 +579,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                 if denoms[sw]
             )
 
-        install = sent["ADD"] + sent["MODIFY"] + sent["ARM"]
+        install = sent["ADD"] + sent["ADD_ABOVE"] + sent["MODIFY"] + sent["ARM"]
         total = sum(sent.values())
         measured_max_oh = max(overheads.values()) if overheads else 0.0
         return {
@@ -413,6 +606,7 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
             "duration_sec": round(t_end - t_start, 4),
             "phase_sec": phase_times,
             "extra_rule_seconds": round(rule_seconds, 2),
+            "counter_release": counter_report,
         }
 
     def _write_timeseries(self, path: Path) -> None:
@@ -510,8 +704,10 @@ class ConsistentUpdateApp(app_manager.OSKenApp):
                 "seed": self.seed,
                 "strategy": self.strategy,
                 "cleanup": self.cleanup,
-                "idle_timeout_sec": self.idle_timeout if self.cleanup == "idle" else None,
+                "idle_timeout_sec": self.idle_timeout if self.cleanup.startswith("idle") else None,
                 "drain_sec": self.drain_sec,
+                "counter_settle_sec": self.counter_settle if self.cleanup == "counter" else None,
+                "counter_guard_sec": self.counter_guard if self.cleanup == "counter" else None,
                 "poll_interval_sec": self.poll_interval,
                 "c0_exact_match": c0_match,
                 "all_exact_match": all_passed,

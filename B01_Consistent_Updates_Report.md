@@ -133,7 +133,7 @@ idle\_half（D \= 2 s）雖 15/15 通過，但不代表安全：其對稀疏流�
 
 圖 4：第一次更新（C0 → C1，seed \= 0）之全網 20 台交換機額外流表規則數隨時間變化曲線。(a) 0 ms 延遲下 2PC 各清理模式與 Subset 對照；(b) 300 ms 延遲下 delete、idle\_\* 與 counter 之動態釋放過程。
 
-圖 3 與圖 4 展現計數器清理的成效與關鍵洞察：(1) counter (guarded 0.5s) 在 0 / 100 / 300 ms 達成 15/15 零違規，同時保護繁忙與稀疏流，並將額外規則 × 秒壓低至 1105–1222（僅為 delete 的 57–64%，釋放中位時間由 2.0 s 降至 0.86–0.91 s）；(2) 圖 4(b) 清楚顯示 ADD\_ABOVE 雖於 t ≈ 0.35 s 暫時增加 224 條被遮蔽的 ingress 規則（尖峰 1038），但 1.1 s 後無流量與已排空 pair 迅速階梯式釋放，大幅縮小曲線下面積；(3) 最具研究價值的是 trust 在 300 ms 下出現 1 筆稀疏流違規（4/5 通過），且跨 45 次實驗觀察到固定規律：每次第一次更新均有 4–6 個 pair（約 1–3%）在釋放時「舊 egress 比舊 ingress 多 1 封包」，第二次更新則有 2–3 個 pair 變成「舊 ingress 多 1、永遠不平衡」而退回上限 D（形成圖 4(b) 尾段的小長尾）。此外，舊 ingress 計數在第一次讀取後從未再增加，代表這不是輪詢延遲，而是切換當下的計數歸屬偏移——故延後 1 秒才採信的 settle 只會徒增佔用時間（1457–1482），對該誤差毫無助益，真正有效的是對應 OVS max-revalidator（預設 500 ms）之 0.5 s guard。
+圖 3 與圖 4 展現計數器清理的成效與關鍵洞察：(1) counter (guarded 0.5s) 在 0 / 100 / 300 ms 達成 15/15 零違規，在本實驗中繁忙與稀疏流皆未觀察到違規，並將額外規則 × 秒壓低至 1105–1222（僅為 delete 的 57–64%，釋放中位時間由 2.0 s 降至 0.86–0.91 s）；(2) 圖 4(b) 清楚顯示 ADD\_ABOVE 雖於 t ≈ 0.35 s 暫時增加 224 條被遮蔽的 ingress 規則（尖峰 1038），但 1.1 s 後無流量與已排空 pair 迅速階梯式釋放，大幅縮小曲線下面積；(3) 最具研究價值的是 trust 在 300 ms 下出現 1 筆稀疏流違規（4/5 通過），且跨 45 次實驗觀察到一致趨勢：第一次更新平均約有 4–6 個 pair（約 1–3%，各次範圍 3–9 個）在釋放時「舊 egress 比舊 ingress 多 1 封包」，第二次更新則平均約有 2–3 個 pair（各次範圍 0–10 個）變成「舊 ingress 多 1、永遠不平衡」而退回上限 D（形成圖 4(b) 尾段的小長尾）。此外，45 次實驗中舊 ingress 計數在第一次讀取後從未再增加，顯示誤差並非來自輪詢延遲，而較可能是切換當下的計數歸屬偏移。因此 settle（延後 1 秒才採信）無法修正少算的計數，但延後刪除本身仍提供約 1 秒的排空時間，故同樣達成 15/15 零違規，代價是較高的額外規則 × 秒（1457–1482，guarded 為 1105–1222）。guarded 的 0.5 s 係依 OVS max-revalidator 預設值（500 ms）選定：對繁忙流，未被計入的封包緊隨最後一個已計入的封包，此 guard 理論上足以涵蓋；但對稀疏流，未被計入的封包可能在切換前一刻才進入網路，若其在途時間超過釋放時間（300 ms 延遲下最長約 1.2 s），0.5 s guard 仍不足以保證安全。本實驗中 guarded 未觀察到違規，但 trust 亦僅出現 1 筆違規，樣本不足以區分三種變體的安全性；若要嚴格保證，釋放時間仍須不短於封包最長在途時間。
 
 **5\. 與課程的連結：封包處理位置與 Control / Data Plane 視角**
 
@@ -146,7 +146,7 @@ idle\_half（D \= 2 s）雖 15/15 通過，但不代表安全：其對稀疏流�
 | **Naive 更新掉包（358 筆 truncated）** | 封包在多跳交換機間飛行，前後跳分別命中舊／新流表 | os-ken 非同步逐台送出 FlowMod，無跨機同步 | 引入 VLAN 版本隔離與 2PC 多階段 Barrier |
 | **batch 誤刪風險** | OVS 以既有流表項目轉送，MODIFY 僅改 action 不改 cookie | 若以舊 cookie 批次刪除會連同更新後 ingress 一併清除 | 改以 match=(dl\_vlan=old\_vid) 精準批次刪除（僅限 2PC） |
 | **Soft Timeout 傷及稀疏流（183 筆違規）** | OVS 取代規則時繼承原規則 last-used 時間戳，由 revalidator \~1 s 週期踢除 | 控制器重新 ADD 帶 idle\_timeout，誤以為從設定當下開始倒數 | 證實 idle\_timeout 無法取代 drain D，改用邊緣計數器偵測排空 |
-| **Counter trust 違規（300 ms 下 1 筆）** | dpif-netdev megaflow cache 中尚待回報之舊版封包於 revalidator 重新翻譯後被歸入新規則 | 控制器以 ADD\_ABOVE 切換 ingress 並每 100 ms 讀 OFPFlowStats，誤判舊 ingress 已清零 | 在 old\_egress ≥ old\_ingress 後加入 0.5 s guard（對齊 OVS 預設 max-revalidator \= 500 ms） |
+| **Counter trust 違規（300 ms 下 1 筆）** | dpif-netdev megaflow cache 中尚待回報之舊版封包於 revalidator 重新翻譯後被歸入新規則 | 控制器以 ADD\_ABOVE 切換 ingress 並每 100 ms 讀 OFPFlowStats，舊 ingress 少計，誤判兩者已平衡 | 在 old\_egress ≥ old\_ingress 後加入 0.5 s guard（參考 OVS 預設 max-revalidator = 500 ms）以降低風險；稀疏流仍需釋放時間 ≥ 最長在途時間 |
 
 **6\. 結論、限制與下一步**
 
@@ -154,10 +154,10 @@ idle\_half（D \= 2 s）雖 15/15 通過，但不代表安全：其對稀疏流�
 
 * **重現與差異歸因：**我們在離線 paper-scale 與 Mininet dev-scale 驗證了 2PC 與 Subset 的 Per-Packet Consistency 與效能優勢，並以受影響配對比例與每配對操作數推導出 hosts 情境的 Subset Ops 佔比（約 18.8%，實測 18.7%）；其低於原文的成因則尚未驗證。  
 * **Soft Timeout 反證：**在 OVS 2.17 上，idle\_timeout 無法減少控制訊息（不若 VLAN batch），且提早啟用因繼承 last-used 時間戳僅能保護繁忙流，對稀疏流等同提早刪除，不能取代 2PC 排空。  
-* **Counter-Based Cleanup 的權衡：**counter (guarded 0.5s) 在 0–300 ms 延遲下 15/15 達成零違規並減少 36–43% 的額外規則 × 秒，可在多數 pair 上提早釋放舊規則，但仍需 D 作為上限；其代價為 \+12% 的 FlowMod 訊息、每 100 ms 讀取 Edge 交換機統計的控制平面負載，而真實封包遺失或被撤回的 host pair 則須等滿 D 才能清理。
+* **Counter-Based Cleanup 的權衡：**counter (guarded 0.5s) 在 0–300 ms 延遲下 15/15 達成零違規（惟對高延遲下的稀疏流尚無嚴格保證）並減少 36–43% 的額外規則 × 秒，可在多數 pair 上提早釋放舊規則，但仍需 D 作為上限；其代價為 \+12% 的 FlowMod 訊息、每 100 ms 讀取 Edge 交換機統計的控制平面負載，而真實封包遺失或被撤回的 host pair 則須等滿 D 才能清理。
 * **計數器清理的安全邊界：**counter (guarded) 能依實際排空進度調整已計入封包的釋放時間，但若稀疏流的在途封包因計數歸屬偏移而未被計入，仍可能在 L 大於釋放時間時提早刪除規則；本實驗未觀察到此情況，但 0.5 s guard 並非與路徑延遲無關的保證。
 
-**未來與下一步工作：**(1) 實測調降 OVS other\_config:max-revalidator，直接驗證計數歸屬偏移視窗與最小安全 guard 是否等比例縮短；(2)於 Mininet 補測 subset \+ counter 組合以及含消失 pair 的 hosts / both 情境（程式與 71 項測試已支援)；(3) 補記逐 pair 釋放時間並繪製 CDF（目前 JSON 僅存 min / median / max），進一步呈現釋放時間分布； (4) 移師 OVS kernel datapath 或 P4 可程式化交換機（具精確逐包硬體計數器），檢驗在無 megaflow revalidator 偏移下是否能進一步移除 0.5 s guard。
+**未來與下一步工作：**(1) 實測調降 OVS other\_config:max-revalidator，直接驗證計數歸屬偏移視窗與最小安全 guard 是否等比例縮短；(2)於 Mininet 補測 subset \+ counter 組合以及含消失 pair 的 hosts / both 情境（程式與 71 項測試已支援)；(3) 補記逐 pair 釋放時間並繪製 CDF（目前 JSON 僅存 min / median / max），進一步呈現釋放時間分布； (4) 移師 OVS kernel datapath 或 P4 可程式化交換機（具精確逐包硬體計數器），檢驗在無 megaflow revalidator 偏移下是否能進一步移除 0.5 s guard；(5) 於 300 ms 延遲下，在 ingress 切換前一刻密集送出大量稀疏流封包，比較 guarded 與 settle 的違規率，以檢驗 0.5 s guard 對稀疏流的保護界限。
 
 **7\. 組員分工與重現說明**
 

@@ -646,7 +646,7 @@ def plot_fig3_arm_and_counter(results_dir: Path, out_dir: Path) -> bool:
     # (b) Safety vs. Overhead tradeoff at 300 ms link delay with horizontal ±1 SD error bars
     ax2.axhspan(-0.35, 0.28, color="#E8F8F5", alpha=0.85, zorder=0)
     ax2.axhline(0, color="#16A085", linestyle="--", linewidth=1.0, zorder=1)
-    ax2.text(185, 0.06, "Zero-Violation Safe Region", fontsize=8.4,
+    ax2.text(185, 0.06, "No Violations Observed", fontsize=8.4,
              color="#0E6655", fontweight="bold")
 
     # (label, src, key, color, marker, sz, data_xy_or_None, offset_pts_or_None, ha)
@@ -797,9 +797,9 @@ def plot_fig4_timeseries(results_dir: Path, out_dir: Path, seed: int = 0) -> boo
 
     curves_b = [
         ("delete (D=2s) [safe]", results_dir / "mininet_arm" / "delay300" / f"timeseries_dev_routes_seed{seed}.csv", C_DELETE, "-", 1.9),
-        ("idle_half (D/2=1s) [safe@D=2]", results_dir / "mininet_arm" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_idle_half.csv", C_IDLE_HALF, "-.", 1.8),
+        ("idle_half (D/2=1s) [0 violations]", results_dir / "mininet_arm" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_idle_half.csv", C_IDLE_HALF, "-.", 1.8),
         ("idle_ingress (0s) [unsafe]", results_dir / "mininet_arm" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_idle_ingress.csv", C_IDLE_ING, "--", 1.8),
-        ("counter (guarded 0.5s) [safe]", results_dir / "mininet_counter" / "guarded" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_counter.csv", C_CNT_GUARD, "-", 2.3),
+        ("counter (guarded 0.5s) [0 violations]", results_dir / "mininet_counter" / "guarded" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_counter.csv", C_CNT_GUARD, "-", 2.3),
         ("counter (trust) [1 viol.]", results_dir / "mininet_counter" / "trust" / "delay300" / f"timeseries_dev_routes_seed{seed}_2pc_counter.csv", C_CNT_TRUST, ":", 1.8),
     ]
 
